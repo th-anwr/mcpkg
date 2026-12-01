@@ -256,7 +256,7 @@ func (g *Gateway) upstreamTools(ctx context.Context, c caller, conn connection) 
 	if err != nil {
 		return nil, err
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 	var tools []*mcp.Tool
 	params := &mcp.ListToolsParams{}
 	for page := 0; page < 10; page++ {
@@ -318,7 +318,7 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			g.finish(c, invID, "failed", "connect", len(args), 0, start)
 			return errorResult("mcpkg couldn't reach the upstream server, so the call was not sent."), nil
 		}
-		defer sess.Close()
+		defer func() { _ = sess.Close() }()
 		g.mark(c, invID, "dispatched")
 		res, err := sess.CallTool(cctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 		if err != nil {

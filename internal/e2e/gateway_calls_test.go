@@ -35,7 +35,6 @@ func newMCPUpstream(t *testing.T) *mcpUpstream {
 	up := mcp.NewServer(&mcp.Implementation{Name: "fake-upstream", Version: "1"}, nil)
 	schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`)
 	for _, name := range []string{"search", "delete_repo"} {
-		name := name
 		up.AddTool(&mcp.Tool{Name: name, Description: name + " things", InputSchema: schema},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				f.calls.Add(1)

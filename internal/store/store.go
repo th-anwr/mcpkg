@@ -497,7 +497,7 @@ type SearchParams struct {
 	Offset      int
 }
 
-// SearchCountCap: Search counts matches up to this many; a larger total is
+// SearchCountCap is how many matches Search counts at most. A larger total is
 // reported as SearchCountCap+1, meaning "more than SearchCountCap".
 const SearchCountCap = 1000
 
