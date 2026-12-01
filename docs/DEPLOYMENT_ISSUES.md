@@ -15,6 +15,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-11-23 20:53 | `v0.1.3`, restored from snapshot | core only; no workers yet | Windows 11, Git Bash | Up. AWS had suspended the account (identity verification) and terminated both boxes; the core was relaunched from AWS's snapshot of its disk. See "Account suspension and restore". |
 | 2026-11-24 10:53 | `v0.1.4` (`8c7ae64`) | core only; spot workers refused (N30) | Windows 11, Git Bash | Core up. Ships N26, N28 and N29. 9,330 jobs the full disk killed re-queued, plus 173 more `install_failed` smoke tests. No workers, so security and smoke are paused. See "`v0.1.4` deploy". |
 | 2026-11-24 12:40 | `v0.1.5` (`5de9310`) | core only; still no workers (N30) | Windows 11, Git Bash | Up. Fixes N31 and N32, both verified in production. Database container untouched. See "`v0.1.5` deploy". |
+| 2026-12-01 08:05 | `v0.1.5` (`5de9310`) | 2 × c7a.xlarge spot workers, both in us-east-1a | Windows 11, Git Bash | Up. AWS accepts spot launches again (N30). Both workers took security and smoke jobs within a minute. See "Workers back". |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -36,9 +37,10 @@ ok
 | N27 | Low | Smoke test picks a CLI entry point that prints help and exits, recorded as "broken" | **Open** |
 | N28 | **High** | Worker disk fills with pulled OCI images; a full disk then kills thousands of jobs | Fixed in `v0.1.4`; 9,330 killed jobs re-queued; to verify on the first worker |
 | N29 | Low | GitHub GraphQL sometimes returns an empty success response; all 25 tools in that batch fail once | Fixed in `v0.1.4`, live on the core: no empty-response errors in its first 30 minutes |
-| N30 | **High** | Spot launches refused (`MaxSpotInstanceCountExceeded`) although the spot quota is 8 vCPUs, so there are no workers | **Open**: increase to 16 vCPUs requested 2026-11-24 11:00 UTC |
+| N30 | **High** | Spot launches refused (`MaxSpotInstanceCountExceeded`) although the spot quota is 8 vCPUs, so there are no workers | Resolved 2026-12-01: spot launches succeed again (the quota case is still open) |
 | N31 | Low | A health job dies when fetched text contains a NUL byte, which Postgres rejects | Fixed in `v0.1.5`, verified in production: all 3 READMEs saved |
 | N32 | Low | `push.sh` uploads untracked and git-excluded local folders (`ops/`, `.wt/`) to the box | Fixed in `v0.1.5`, verified in production: no stray copies after the deploy |
+| N33 | Low | A worker takes jobs before its egress proxy is up, so its first few sandbox jobs wait 10 minutes | **Open**: harmless, no attempts lost |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
 | N16 | Medium | SSH key saved with Windows line endings | Fixed in `8aba0db` |
@@ -663,3 +665,37 @@ The 3 health jobs that died on NUL bytes (N31) were re-queued and finished withi
 -------------
            0
 ```
+
+## Workers back (2026-12-01)
+
+AWS support said they were working on spot availability. The quota request (8 → 16 spot vCPUs) still shows `CASE_OPENED` and the quota still reads 8, but spot launches succeed again (N30). A retry script tried every 10 minutes (spot only) and deployed each worker as it started. Both worked on the first try:
+
+```
+2026-12-01T08:00Z LAUNCHED worker 18.234.242.134, deploying v0.1.5
+2026-12-01T08:05Z DEPLOYED worker 18.234.242.134
+2026-12-01T08:05Z LAUNCHED worker 3.230.151.86, deploying v0.1.5
+2026-12-01T08:06Z DEPLOYED worker 3.230.151.86
+2026-12-01T08:06Z DONE: 2 workers running
+```
+
+Within a minute each worker had two security and two smoke jobs running, and 66 jobs finished in the first few minutes, none dead:
+
+```
+  stage   | running | done_15m | retrying_15m | dead_15m | queued
+----------+---------+----------+--------------+----------+--------
+ security |       4 |       31 |            0 |        0 | 157913
+ smoke    |       4 |       35 |            0 |        0 |  27536
+```
+
+Worker disks were at 18% and 19% of 38 GB. N26 and N28 still need checking as their jobs come up: npm packages with prebuilt native modules, and the worker disk staying flat while OCI images are pulled and removed.
+
+Both workers landed in us-east-1a, so a single spot event can reclaim both (N23). The retry script now runs in keep-two mode for the length of the AWS sign-in (until about 19:10 UTC) and replaces and deploys any worker that spot takes back.
+
+### N33 (Low, open): a worker takes jobs before its egress proxy is up
+
+```
+level=WARN msg="rate limited, deferring" stage=smoke job=310846 until=2026-12-01T08:15:12Z err="worker problem, retrying without using an attempt: sandbox infrastructure error: egress proxy: no container is running on network mcpkg-egress (is egress-proxy up?) ..."
+worker-heavy started 08:05:12.647Z, egress-proxy started 08:05:12.766Z, first deferral 08:05:12.864Z
+```
+
+Both containers start together, and the worker claims its first sandbox jobs about 0.1 seconds before the proxy is attached to its network. Two smoke jobs on each worker waited 10 minutes. The N28 deferral did its job: no attempts were used. Fix when convenient: have the worker wait for the proxy at startup (compose `depends_on` with a health check), or treat "no container is running" as a short retry.
