@@ -282,7 +282,7 @@ func TestFullPipeline(t *testing.T) {
 		return string(b)
 	}
 	page := get("/tool/io.github.modelcontextprotocol.server-everything", 200)
-	for _, want := range []string{"Everything", "Works", "claude mcp add", "install.md for AI agents"} {
+	for _, want := range []string{"Everything", "Discovery passed", "claude mcp add", "install.md for AI agents"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("tool page missing %q", want)
 		}

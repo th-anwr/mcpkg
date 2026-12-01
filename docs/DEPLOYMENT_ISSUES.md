@@ -44,6 +44,7 @@ ok
 | N32 | Low | `push.sh` uploads untracked and git-excluded local folders (`ops/`, `.wt/`) to the box | Fixed in `v0.1.5`, verified in production: no stray copies after the deploy |
 | N33 | Low | A worker takes jobs before its egress proxy is up, so its first few sandbox jobs wait 10 minutes | **Open**: harmless, no attempts lost |
 | N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | Fixed in `v0.1.6`, verified in production |
+| N35 | Medium | The first home-page visit after each minute waits for the snapshot rebuild (4.8 s to first byte) | Fixed on branch `fix/site-readme-render`, not deployed |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
 | N16 | Medium | SSH key saved with Windows line endings | Fixed in `8aba0db` |
@@ -756,3 +757,22 @@ core load average afterwards: 0.39
 ```
 
 The home page now answers as fast as `/healthz`. What's left is about three round trips of ~280 ms between India and us-east-1. The first visit after each minute waits for the rebuild (about 1–2 s; 6.8 s on the very first visit after the restart, with cold caches). A CDN in front of the site would cut the remaining distance for visitors far from Virginia.
+
+### N35 (Medium): the home page still stalls once a minute; README and label fixes
+
+Measured 2026-12-01 14:28 UTC from India with `curl`, two runs each:
+
+```
+/                          first byte 4.79 s, then 0.84 s   (snapshot rebuilt inside the request)
+/tool/hhc-doc-mineru-mcp   first byte 0.84-0.88 s
+/search?q=github           first byte 2.9-3.1 s             (about 2.4 s of server time; next to fix)
+```
+
+Fixed on branch `fix/site-readme-render` (not merged or deployed yet):
+
+- **N35:** once a snapshot exists, a stale one is served at once while a single background rebuild runs. Only the first request after a restart waits.
+- **Crushed README table columns (SITE-01):** `.markdown { overflow-wrap: anywhere }` let the browser's table layout shrink a column to one character. It is now `break-word`, and each table sits in its own labelled scroll region. Checked on the live DOM: `aws_refresh_if_expiring_soon` was split over about 5 lines at 360 px and 2 lines at 688 px; it now stays on one line, with no page-wide overflow.
+- **Broken badges (SITE-02):** our own CSP `img-src` allowlist blocked `static.pepy.tech`, Colab and jsDelivr images. The allowlist now lives in one list shared by the CSP and the renderer, with reviewed badge hosts added. Any other image renders as a labelled text chip instead of a broken image.
+- **Giant `name: mineru ...` heading (SITE-03):** leading YAML front matter was rendered as a rule plus a Setext heading. It is now parsed and kept in a collapsed "README metadata" block.
+- **`NOASSERTION` license badge (SITE-07):** it now shows "License not confirmed", and the GitHub GraphQL health path no longer stores it.
+- **Overclaiming labels (SITE-05/06):** "Works" is now "Discovery passed" (the server started in the sandbox and answered `tools/list`). The headline and "Top verified" no longer claim blanket checks. The home page shows fully-checked and waiting counts, with the snapshot time.

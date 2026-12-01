@@ -18,7 +18,7 @@
       <a class="chip smoke smoke-{{smokeClass $t.SmokeStatus}}" href="?tab=health"><span class="dot" aria-hidden="true"></span>{{smokeLabel $t.SmokeStatus}}</a>
       {{if eq $t.Status "unmaintained"}}<span class="chip warn">Archived / inactive</span>{{end}}
       {{if eq $t.Status "deprecated"}}<span class="chip warn">Deprecated</span>{{end}}
-      {{if $t.Health}}{{with $t.Health.License}}<span class="chip">{{.}}</span>{{end}}{{end}}
+      {{if $t.Health}}{{with $t.Health.License}}<span class="chip">{{license .}}</span>{{end}}{{end}}
       {{range $t.Categories}}<a class="chip cat" href="/search?category={{.}}">{{catLabel .}}</a>{{end}}
     </div>
   </header>
@@ -70,7 +70,7 @@
         </tbody></table>{{end}}
         {{range $i, $meth := $m.Methods}}
         <section class="method">
-          <h2>{{$meth.Label}}{{if and (eq $i 0) $t.Smoke}}{{if eq $t.Smoke.Status "works"}} <span class="tag ok-tag">verified</span>{{end}}{{end}}</h2>
+          <h2>{{$meth.Label}}{{if and (eq $i 0) $t.Smoke}}{{if eq $t.Smoke.Status "works"}} <span class="tag ok-tag" title="Started in our sandbox and answered tools/list">discovery passed</span>{{end}}{{end}}</h2>
           {{with $meth.Requires}}<p class="muted">Requires {{join . ", "}}</p>{{end}}
           <div class="ctabs" data-tabs>
             <div class="ctabs-list" role="tablist">{{range $j, $c := $meth.Clients}}<button type="button" role="tab" data-tab="m{{$i}}c{{$j}}"{{if eq $j 0}} aria-selected="true"{{end}}>{{$c.Label}}</button>{{end}}</div>

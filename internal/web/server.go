@@ -48,8 +48,10 @@ type Server struct {
 	pages    map[string]*template.Template
 	text     *ttemplate.Template
 
-	snapMu sync.Mutex
-	snap   *catalogSnapshot
+	snapMu       sync.Mutex
+	snap         *catalogSnapshot
+	snapBuilding bool       // a background rebuild is running
+	buildMu      sync.Mutex // builds never overlap
 }
 
 // catalogSnapshot holds the catalog-wide numbers and lists shown by the home
@@ -65,27 +67,62 @@ type catalogSnapshot struct {
 
 const snapshotTTL = time.Minute
 
-// catalog returns the current snapshot, rebuilding it when it is older than
-// snapshotTTL. If a rebuild fails, the previous snapshot is served instead.
+// catalog returns the current snapshot. Once one exists, a stale snapshot is
+// served at once while a single background rebuild runs: rebuilding inside a
+// visitor's request made the home page take about 4.8 s once a minute (N35).
+// Only the very first request waits for a build.
 func (s *Server) catalog() (*catalogSnapshot, error) {
 	s.snapMu.Lock()
-	defer s.snapMu.Unlock()
-	if s.snap != nil && time.Since(s.snap.at) < snapshotTTL {
-		return s.snap, nil
+	snap := s.snap
+	if snap != nil && time.Since(snap.at) >= snapshotTTL && !s.snapBuilding {
+		s.snapBuilding = true
+		go func() {
+			defer func() {
+				if r := recover(); r != nil && s.Log != nil { // no request to fail; keep the server up
+					s.Log.Error("catalog snapshot rebuild panicked", "panic", r)
+				}
+				s.snapMu.Lock()
+				s.snapBuilding = false
+				s.snapMu.Unlock()
+			}()
+			_, _ = s.rebuildSnapshot()
+		}()
 	}
-	// Not the request's context: a visitor who leaves must not cancel the
-	// rebuild that everyone else is waiting for.
+	s.snapMu.Unlock()
+	if snap != nil {
+		return snap, nil
+	}
+	return s.rebuildSnapshot()
+}
+
+// rebuildSnapshot builds and stores a new snapshot unless another caller has
+// just done so. If a rebuild fails, the previous snapshot is kept.
+func (s *Server) rebuildSnapshot() (*catalogSnapshot, error) {
+	s.buildMu.Lock()
+	defer s.buildMu.Unlock()
+	s.snapMu.Lock()
+	cur := s.snap
+	s.snapMu.Unlock()
+	if cur != nil && time.Since(cur.at) < snapshotTTL {
+		return cur, nil
+	}
+	// Not a request's context: a visitor who leaves must not cancel the
+	// rebuild that everyone else relies on.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	n, err := s.buildSnapshot(ctx)
 	if err != nil {
-		if s.snap != nil {
-			s.Log.Warn("catalog snapshot rebuild failed; serving the previous one", "err", err, "age", time.Since(s.snap.at).Round(time.Second))
-			return s.snap, nil
+		if cur != nil {
+			if s.Log != nil {
+				s.Log.Warn("catalog snapshot rebuild failed; serving the previous one", "err", err, "age", time.Since(cur.at).Round(time.Second))
+			}
+			return cur, nil
 		}
 		return nil, err
 	}
+	s.snapMu.Lock()
 	s.snap = n
+	s.snapMu.Unlock()
 	return n, nil
 }
 
@@ -158,11 +195,6 @@ func (s *Server) Handler() http.Handler {
 	return s.middleware(mux)
 }
 
-// imgHosts are the only hosts README images may load from (no tracking pixels
-// from arbitrary servers). Images elsewhere show their alt text.
-const imgHosts = "https://raw.githubusercontent.com https://*.githubusercontent.com https://github.com " +
-	"https://img.shields.io https://badge.fury.io https://badgen.net https://codecov.io https://user-images.githubusercontent.com"
-
 // Submission caps: per client and for the whole site, per hour.
 const (
 	submitPerClientHour = 10
@@ -176,7 +208,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: "+imgHosts+"; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: "+cspImgSrc+"; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/v0.1/") || r.URL.Path == "/llms.txt" || strings.HasSuffix(r.URL.Path, "/install.md") {
 			h.Set("Access-Control-Allow-Origin", "*")
 		}
@@ -226,9 +258,10 @@ type pageData struct {
 	PrevPage   string
 	NextPage   string
 
-	Stats  store.Stats
-	Top    []*model.Tool
-	Recent []*model.Tool
+	Stats   store.Stats
+	StatsAt time.Time
+	Top     []*model.Tool
+	Recent  []*model.Tool
 
 	Message string
 	Error   string
@@ -274,13 +307,13 @@ func (s *Server) serverError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	d := s.base(s.Cfg.SiteName+": every open-source MCP server, tested", "Search open-source MCP servers with health, security and smoke-test results, plus exact install steps for any MCP client.")
+	d := s.base(s.Cfg.SiteName+": find MCP servers and see what was checked", "Search open-source MCP servers with repo health, security scan and sandbox start-up results, plus install steps for MCP clients.")
 	snap, err := s.catalog()
 	if err != nil {
 		s.serverError(w, err)
 		return
 	}
-	d.Stats, d.Top, d.Recent, d.Categories = snap.stats, snap.top, snap.recent, snap.categories
+	d.Stats, d.StatsAt, d.Top, d.Recent, d.Categories = snap.stats, snap.at, snap.top, snap.recent, snap.categories
 	d.Nav = "home"
 	s.render(w, "home", d)
 }

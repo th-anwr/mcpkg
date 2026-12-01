@@ -48,6 +48,7 @@ func funcs() template.FuncMap {
 			return "grade-" + strings.ToLower(g)
 		},
 		"smokeLabel": smokeLabel,
+		"license":    licenseLabel,
 		"smokeClass": smokeClass,
 		"num":        humanNum,
 		"join":       strings.Join,
@@ -143,10 +144,20 @@ func humanNum(v any) string {
 
 func trimZero(s string) string { return strings.TrimSuffix(s, ".0") }
 
+// licenseLabel never shows registry sentinels such as NOASSERTION as if they
+// were a license (SITE-07).
+func licenseLabel(s string) string {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "", "NOASSERTION", "NONE", "OTHER", "UNKNOWN", "UNLICENSED":
+		return "License not confirmed"
+	}
+	return s
+}
+
 func smokeLabel(s string) string {
 	switch s {
-	case "works":
-		return "Works"
+	case "works": // started in the sandbox and answered tools/list; nothing more
+		return "Discovery passed"
 	case "needs_credentials":
 		return "Needs API key"
 	case "auth_required":

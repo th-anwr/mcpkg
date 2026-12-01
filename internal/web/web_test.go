@@ -153,3 +153,72 @@ func TestAdminCSRF(t *testing.T) {
 		t.Errorf("GET: status %d", rec.Code)
 	}
 }
+
+func TestRenderReadmeFrontMatter(t *testing.T) {
+	html := string(RenderReadme(&model.Tool{Readme: "---\nname: mineru\ndescription: Use MinerU <b>now</b>\n---\n# MinerU\n\ntext\n"}))
+	if strings.Contains(html, "<h2") || strings.Contains(html, "<hr") {
+		t.Errorf("front matter rendered as a rule or heading:\n%s", html)
+	}
+	if !strings.Contains(html, `<details class="front-matter">`) || !strings.Contains(html, "description: Use MinerU &lt;b&gt;now&lt;/b&gt;") {
+		t.Errorf("front matter not kept as escaped metadata:\n%s", html)
+	}
+	if !strings.Contains(html, `<h1 id="mineru">MinerU</h1>`) {
+		t.Errorf("body heading missing:\n%s", html)
+	}
+	// A rule followed by prose is ordinary Markdown, not front matter.
+	if h := string(RenderReadme(&model.Tool{Readme: "---\nJust a line.\n---\n"})); strings.Contains(h, "front-matter") {
+		t.Errorf("non-YAML block taken as front matter:\n%s", h)
+	}
+}
+
+func TestRenderReadmeTableScrolls(t *testing.T) {
+	html := string(RenderReadme(&model.Tool{Readme: "| Tool | What |\n|---|---|\n| `aws_refresh_if_expiring_soon` | refresh |\n\n| a |\n|---|\n| b |\n"}))
+	for _, want := range []string{`<div class="table-wrap" role="region" aria-label="Table 1" tabindex="0"><table>`, `aria-label="Table 2"`, "</table></div>"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %q:\n%s", want, html)
+		}
+	}
+	// Table tags written in README text are escaped or omitted, never wrapped.
+	if h := string(RenderReadme(&model.Tool{Readme: "`<table>` and <table>x</table>\n"})); strings.Contains(h, "table-wrap") {
+		t.Errorf("README text wrapped as a table:\n%s", h)
+	}
+}
+
+func TestRenderReadmeBlockedImages(t *testing.T) {
+	html := string(RenderReadme(&model.Tool{RepoURL: "https://gitlab.com/o/r", Readme: "[![Downloads](https://static.pepy.tech/badge/x)](https://pepy.tech/project/x) " +
+		"[![Pixel](https://tracker.example/p.gif)](https://example.com) ![](https://tracker.example/q.gif) ![rel](img/a.png)\n"}))
+	if !strings.Contains(html, `<img src="https://static.pepy.tech/badge/x"`) {
+		t.Errorf("approved badge host not rendered as an image:\n%s", html)
+	}
+	if strings.Contains(html, `src="https://tracker.example`) || strings.Contains(html, `src="img/a.png"`) {
+		t.Errorf("unapproved or unresolvable image rendered:\n%s", html)
+	}
+	for _, want := range []string{
+		`<em class="img-off" title="Image not shown: tracker.example is not an approved image host">Pixel</em>`,
+		`>image</em>`, `title="Image unavailable">rel</em>`,
+		`href="https://example.com"`, // the chip keeps its link
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %q:\n%s", want, html)
+		}
+	}
+	if !strings.Contains(cspImgSrc, "https://static.pepy.tech") || !imgHostAllowed("camo.githubusercontent.com") ||
+		imgHostAllowed("githubusercontent.com.evil.example") || imgHostAllowed("evilgithubusercontent.com") {
+		t.Errorf("image host allowlist wrong: %s", cspImgSrc)
+	}
+}
+
+func TestLicenseLabel(t *testing.T) {
+	for in, want := range map[string]string{"NOASSERTION": "License not confirmed", "": "License not confirmed", "other": "License not confirmed", "MIT": "MIT", "Apache-2.0": "Apache-2.0"} {
+		if got := licenseLabel(in); got != want {
+			t.Errorf("licenseLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFrontMatterAfterByteOrderMark(t *testing.T) {
+	meta, body := splitFrontMatter(string(rune(0xFEFF)) + "---\r\nname: x\r\n---\r\n# Feff\r\n")
+	if meta != "name: x\r\n" || !strings.HasPrefix(body, "# Feff") {
+		t.Errorf("meta %q body %q", meta, body)
+	}
+}

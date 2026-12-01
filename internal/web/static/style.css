@@ -105,10 +105,11 @@ a.chip:hover { text-decoration: none; border-color: var(--line-strong); }
 .hero-search { display: flex; max-width: 680px; margin: 0 auto; }
 .hero-search input { padding: 14px 16px; font-size: 16px; }
 .hero-search button { padding: 0 22px; font-size: 15px; }
-.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; max-width: 760px; margin: 30px auto 0; }
+.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; max-width: 900px; margin: 30px auto 0; }
 .stats div { border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; background: var(--bg-soft); }
 .stats b { display: block; font-size: 1.5rem; }
 .stats span { color: var(--text-3); font-size: 13px; }
+.stats-note { max-width: 760px; margin: 12px auto 0; color: var(--text-3); font-size: 13px; text-align: center; }
 .pipeline-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 26px 0 8px; }
 .pipeline-strip .step { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: grid; gap: 2px; position: relative; }
 .pipeline-strip .n { font: 700 12px var(--mono); color: var(--accent); }
@@ -197,13 +198,21 @@ a.chip:hover { text-decoration: none; border-color: var(--line-strong); }
 .method { margin-bottom: 8px; }
 
 /* Readme */
-.markdown { overflow-wrap: anywhere; min-width: 0; }
-.markdown pre, .markdown table { max-width: 100%; }
+/* overflow-wrap: anywhere let table columns shrink to one character (SITE-01);
+   break-word only breaks a word that would overflow. Wide tables scroll
+   inside their own .table-wrap region instead. */
+.markdown { overflow-wrap: break-word; min-width: 0; }
+.markdown pre { max-width: 100%; }
 .markdown img { max-width: 100%; height: auto; }
 .markdown pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 12px 14px; overflow-x: auto; }
-.markdown table { border-collapse: collapse; display: block; overflow-x: auto; }
-.markdown th, .markdown td { border: 1px solid var(--line); padding: 6px 10px; }
-.markdown h1 { font-size: 1.6rem; } .markdown h2 { font-size: 1.3rem; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.markdown .table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; margin: 0 0 16px; }
+.markdown .table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.markdown table { border-collapse: collapse; margin: 0; }
+.markdown th, .markdown td { border: 1px solid var(--line); padding: 6px 10px; text-align: start; vertical-align: top; overflow-wrap: normal; }
+.markdown h1 { font-size: 1.4rem; } .markdown h2 { font-size: 1.2rem; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.markdown .img-off { font-style: normal; display: inline-block; font-size: 12px; line-height: 1.6; padding: 0 6px; border: 1px dashed var(--line-strong); border-radius: 4px; color: var(--text-2); }
+.markdown details.front-matter { margin: 0 0 14px; font-size: 13px; color: var(--text-2); }
+.markdown details.front-matter pre { white-space: pre-wrap; }
 .markdown blockquote { margin: 0; padding: 0 14px; border-left: 3px solid var(--line-strong); color: var(--text-2); }
 .plain-readme { white-space: pre-wrap; }
 .callout { border-radius: var(--radius-s); padding: 12px 14px; margin: 0 0 14px; background: var(--bg-soft); border: 1px solid var(--line); }
