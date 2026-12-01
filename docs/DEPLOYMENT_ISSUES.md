@@ -20,6 +20,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-12-01 10:01 | `v0.1.6` (`07d397c`) | core only, deployed from a separate checkout (`.wt/v016`) so the worker loops keep their `v0.1.5` checkout | Windows 11, Git Bash | Up. Fixes N34: home page server time from 3–5 s to about the same as `/healthz`. Workers stay on `v0.1.5` (the change is web-only). |
 | 2026-12-01 15:21 | `v0.1.7` (`42b45a2`) | core only, deployed from a separate checkout (`.wt/sitefix`, own `.env` with v0.1.7 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Readable README tables, parsed front matter, badges load, "License not confirmed", honest labels; N35 fixed. |
 | 2026-12-01 16:32 | `v0.1.8` (`68c7236`) | core only, from a separate checkout (`.wt/gateway`, own `.env` with v0.1.8 images and the OAuth client settings); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Sign-in with GitHub and Google, /privacy, gateway tables (004) and sessions (005) created, still empty. |
+| 2026-12-01 17:16 | `v0.1.9` (`e70a15b`) | core only, from `.wt/gateway` (same `.env`, v0.1.9 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Management API under /api/v1/ (workspaces, invites, groups, connections, gateways, grants, access preview); row-level security on 10 tables. |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -814,3 +815,17 @@ Checked in production:
 - The first home-page visit after the restart took 17.3 s while the snapshot was built (the follow-up noted under v0.1.7).
 
 CI note: the golangci-lint check ST1003 reported `fakeIdP` in one run and the `IdP` fields only in the next, so one change took two fix-ups (`b6de8fa`, `68c7236`).
+
+### v0.1.9 deploy (2026-12-01 17:16 UTC)
+
+Core only, from `.wt/gateway` (the same `.env`, with v0.1.9 images). Workers stay on `v0.1.5`.
+
+Before shipping, we checked that the app's database role can create roles. All 12 app connections use the database superuser, so migration 006 could create `mcpkg_tenant`. The release commit `e70a15b` merges `main`'s two docs commits into the CI-green API commit `80630e5`; `main`'s own CI passed on it before the gate ran.
+
+Checked in production:
+
+- Migration 006 applied. `mcpkg_tenant` exists, and 10 tables have row-level security.
+- `GET /api/v1/me` without a session answers 401. A cross-site `POST /api/v1/workspaces` answers 403.
+- `/api/v1/` sends no `Access-Control-Allow-Origin` header; the public `/api/search` still sends `*`.
+- `/signin` and `/privacy` still answer 200.
+- The first home-page visit after the restart again took 18.9 s (the snapshot follow-up from v0.1.7).
