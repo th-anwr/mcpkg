@@ -171,6 +171,7 @@
     const tokenOut = h('div');
     sections.push(h('h2', {}, 'Gateways'),
       h('p', { class: 'muted' }, 'A gateway is one MCP URL for a set of connections. Adding a connection gives nobody access: grants do.'),
+      h('p', { class: 'muted' }, 'claude.ai and Claude Desktop: add a custom connector with the MCP URL, then click Allow when asked. Claude Code, Cursor and others: create a token below.'),
       table(['Name', 'Kind', 'MCP URL', 'Connections', ''], access.gateways.map((g) => [
         g.name, g.kind, location.origin + '/mcp/' + g.public_id,
         h('span', {}, g.connections.map((cid) => h('span', { class: 'chip' }, connName[cid] || '#' + cid,
