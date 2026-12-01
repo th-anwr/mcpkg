@@ -193,10 +193,15 @@ func (g *Gateway) authenticate(r *http.Request) (caller, int, string) {
 	return c, 0, ""
 }
 
-// connections lists the gateway's connections that have a credential.
-func (g *Gateway) connections(ctx context.Context, c caller) ([]connection, error) {
+// connections returns the gateway's tool mode and its connections that have
+// a credential.
+func (g *Gateway) connections(ctx context.Context, c caller) (string, []connection, error) {
 	var out []connection
+	mode := "direct"
 	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT tool_mode FROM gateways WHERE workspace_id = $1 AND id = $2`, c.workspaceID, c.gatewayID).Scan(&mode); err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cc.version, cc.kind, cc.header_name, cc.key_id, cc.nonce, cc.ciphertext
 			FROM gateway_connections gc
 			JOIN connections cn ON cn.workspace_id = gc.workspace_id AND cn.id = gc.connection_id
@@ -215,19 +220,20 @@ func (g *Gateway) connections(ctx context.Context, c caller) ([]connection, erro
 		}
 		return rows.Err()
 	})
-	return out, err
+	return mode, out, err
 }
 
-// serverFor builds an MCP server holding exactly the tools this caller may
-// call. Every call is decided again at call time, so grants removed after
-// discovery still take effect (G04).
-func (g *Gateway) serverFor(ctx context.Context, c caller) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "mcpkg-gateway", Version: g.Version}, nil)
-	conns, err := g.connections(ctx, c)
-	if err != nil {
-		g.logErr("list connections", err)
-		return srv
-	}
+// exposed is one tool the caller may use, as the gateway shows it.
+type exposed struct {
+	tool    *mcp.Tool
+	handler mcp.ToolHandler
+}
+
+// allowedTools lists exactly the tools this caller may call, with their
+// brokered handlers. Every call is decided again at call time, so grants
+// removed after discovery still take effect (G04).
+func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection) []exposed {
+	var out []exposed
 	seen := map[string]bool{}
 	for _, conn := range conns {
 		var req policy.Request
@@ -256,16 +262,108 @@ func (g *Gateway) serverFor(ctx context.Context, c caller) *mcp.Server {
 				continue
 			}
 			seen[name] = true
-			srv.AddTool(&mcp.Tool{
+			out = append(out, exposed{tool: &mcp.Tool{
 				Name:        name,
 				Title:       t.Title,
 				Description: describe(conn.name, t.Description),
 				InputSchema: objectSchema(t.InputSchema),
 				Annotations: t.Annotations,
-			}, g.handlerFor(c, conn, t.Name))
+			}, handler: g.handlerFor(c, conn, t.Name)})
 		}
 	}
+	return out
+}
+
+// serverFor builds the MCP server for one request: every allowed tool in
+// direct mode, or search_tools and call_tool in discovery mode (ADR-0006).
+func (g *Gateway) serverFor(ctx context.Context, c caller) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "mcpkg-gateway", Version: g.Version}, nil)
+	mode, conns, err := g.connections(ctx, c)
+	if err != nil {
+		g.logErr("list connections", err)
+		return srv
+	}
+	tools := g.allowedTools(ctx, c, conns)
+	if mode != "discovery" {
+		for _, t := range tools {
+			srv.AddTool(t.tool, t.handler)
+		}
+		return srv
+	}
+	srv.AddTool(&mcp.Tool{Name: "search_tools", Description: "Find tools you may call through this mcpkg gateway. " +
+		"Returns matching tool names, descriptions and input schemas; then use call_tool.", InputSchema: searchSchema}, searchHandler(tools))
+	srv.AddTool(&mcp.Tool{Name: "call_tool", Description: "Call a tool found with search_tools. Access is checked again for every call.",
+		InputSchema: callSchema}, callHandler(tools))
 	return srv
+}
+
+var (
+	searchSchema = json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"Words to look for in tool names and descriptions; empty lists the first tools."},` +
+		`"limit":{"type":"integer","minimum":1,"maximum":20}},"additionalProperties":false}`)
+	callSchema = json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"A tool name from search_tools."},` +
+		`"arguments":{"type":"object","description":"Arguments matching that tool's input schema."}},"required":["name"],"additionalProperties":false}`)
+)
+
+// searchHandler matches every query word against tool names and
+// descriptions. It returns only tools the caller may use.
+func searchHandler(tools []exposed) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var in struct {
+			Query string `json:"query"`
+			Limit int    `json:"limit"`
+		}
+		_ = json.Unmarshal(req.Params.Arguments, &in)
+		if in.Limit < 1 || in.Limit > 20 {
+			in.Limit = 8
+		}
+		words := strings.Fields(strings.ToLower(in.Query))
+		type hit struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			InputSchema any    `json:"input_schema"`
+		}
+		hits := []hit{}
+		for _, t := range tools {
+			text := strings.ToLower(t.tool.Name + " " + t.tool.Description)
+			match := true
+			for _, w := range words {
+				match = match && strings.Contains(text, w)
+			}
+			if match {
+				hits = append(hits, hit{t.tool.Name, t.tool.Description, t.tool.InputSchema})
+			}
+			if len(hits) >= in.Limit {
+				break
+			}
+		}
+		b, _ := json.Marshal(map[string]any{"tools": hits, "total_allowed": len(tools)})
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil
+	}
+}
+
+// callHandler routes to an allowed tool's brokered handler.
+func callHandler(tools []exposed) mcp.ToolHandler {
+	byName := map[string]mcp.ToolHandler{}
+	for _, t := range tools {
+		byName[t.tool.Name] = t.handler
+	}
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var in struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params.Arguments, &in); err != nil || in.Name == "" {
+			return errorResult("call_tool needs a tool name from search_tools."), nil
+		}
+		h, ok := byName[in.Name]
+		if !ok {
+			return errorResult("Unknown tool, or one you may not use. Use search_tools to find tools you may call."), nil
+		}
+		if len(in.Arguments) == 0 {
+			in.Arguments = json.RawMessage(`{}`)
+		}
+		return h(ctx, &mcp.CallToolRequest{Session: req.Session, Params: &mcp.CallToolParamsRaw{Name: in.Name, Arguments: in.Arguments}, Extra: req.Extra})
+	}
 }
 
 // upstreamTools returns the connection's tools, cached per credential

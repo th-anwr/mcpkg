@@ -172,8 +172,13 @@
     sections.push(h('h2', {}, 'Gateways'),
       h('p', { class: 'muted' }, 'A gateway is one MCP URL for a set of connections. Adding a connection gives nobody access: grants do.'),
       h('p', { class: 'muted' }, 'claude.ai and Claude Desktop: add a custom connector with the MCP URL, then click Allow when asked. Claude Code, Cursor and others: create a token below.'),
-      table(['Name', 'Kind', 'MCP URL', 'Connections', ''], access.gateways.map((g) => [
-        g.name, g.kind, location.origin + '/mcp/' + g.public_id,
+      table(['Name', 'Kind', 'Tools', 'MCP URL', 'Connections', ''], access.gateways.map((g) => [
+        g.name, g.kind,
+        h('span', {}, g.tool_mode === 'discovery' ? 'search + call' : 'all listed', (manager || g.kind === 'personal') ? h('button', {
+          class: 'link', title: 'Discovery mode lists only search_tools and call_tool, so models load fewer tool schemas.',
+          onclick: () => run(() => api('PATCH', base + '/gateways/' + g.id, { tool_mode: g.tool_mode === 'discovery' ? 'direct' : 'discovery' }), 'Tool mode changed.'),
+        }, g.tool_mode === 'discovery' ? 'list all' : 'use search') : null),
+        location.origin + '/mcp/' + g.public_id,
         h('span', {}, g.connections.map((cid) => h('span', { class: 'chip' }, connName[cid] || '#' + cid,
           (manager || g.kind === 'personal') ? h('button', { class: 'link', title: 'Remove', onclick: () => run(() =>
             api('DELETE', base + '/gateways/' + g.id + '/connections/' + cid), 'Removed.') }, '×') : null)),

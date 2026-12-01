@@ -152,6 +152,31 @@ func TestGatewayEndToEnd(t *testing.T) {
 	if err != nil || res.IsError || len(res.Content) != 1 || res.Content[0].(*mcp.TextContent).Text != "search: mcp" {
 		t.Fatalf("call: %+v %v", res, err)
 	}
+	// Discovery mode (ADR-0006): only search_tools and call_tool are listed,
+	// and calls still go through the same broker.
+	h.expect("bob can't change a shared gateway", h.call(bob, http.MethodPatch, fmt.Sprintf("%s/gateways/%d", base, gwID), `{"tool_mode":"discovery"}`), http.StatusForbidden)
+	h.expect("discovery mode", h.call(alice, http.MethodPatch, fmt.Sprintf("%s/gateways/%d", base, gwID), `{"tool_mode":"discovery"}`), http.StatusOK)
+	dl, err := sess.ListTools(ctx, nil)
+	if err != nil || len(dl.Tools) != 2 {
+		t.Fatalf("discovery tools: %+v %v", dl, err)
+	}
+	if names := dl.Tools[0].Name + "," + dl.Tools[1].Name; names != "call_tool,search_tools" && names != "search_tools,call_tool" {
+		t.Fatalf("discovery tools: %s", names)
+	}
+	found, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "search_tools", Arguments: map[string]any{"query": "search"}})
+	if err != nil || !strings.Contains(found.Content[0].(*mcp.TextContent).Text, want) || strings.Contains(found.Content[0].(*mcp.TextContent).Text, "delete_repo") {
+		t.Fatalf("search_tools: %+v %v", found, err)
+	}
+	viaCall, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "call_tool", Arguments: map[string]any{"name": want, "arguments": map[string]any{"query": "deep"}}})
+	if err != nil || viaCall.IsError || viaCall.Content[0].(*mcp.TextContent).Text != "search: deep" {
+		t.Fatalf("call_tool: %+v %v", viaCall, err)
+	}
+	hidden, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "call_tool", Arguments: map[string]any{"name": fmt.Sprintf("c%d__delete_repo", conn)}})
+	if err != nil || !hidden.IsError {
+		t.Errorf("call_tool reached a tool bob may not use: %+v %v", hidden, err)
+	}
+	h.expect("direct mode", h.call(alice, http.MethodPatch, fmt.Sprintf("%s/gateways/%d", base, gwID), `{"tool_mode":"direct"}`), http.StatusOK)
+
 	if _, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: fmt.Sprintf("c%d__delete_repo", conn), Arguments: map[string]any{}}); err == nil {
 		t.Error("a tool bob may not use was callable")
 	}
@@ -176,12 +201,12 @@ func TestGatewayEndToEnd(t *testing.T) {
 	// The ledger has the call, and usage reports it.
 	var state string
 	var est, reqBytes int
-	if err := db.QueryRowContext(ctx, `SELECT state, est_tokens, request_bytes FROM invocations WHERE workspace_id = $1 AND tool_name = 'search'`, wsID).
+	if err := db.QueryRowContext(ctx, `SELECT state, est_tokens, request_bytes FROM invocations WHERE workspace_id = $1 AND tool_name = 'search' ORDER BY id LIMIT 1`, wsID).
 		Scan(&state, &est, &reqBytes); err != nil || state != "succeeded" || est <= 0 || reqBytes <= 0 {
 		t.Errorf("ledger: %s est=%d req=%d err=%v", state, est, reqBytes, err)
 	}
 	usage := h.call(bob, http.MethodGet, base+"/usage?days=1", "")
-	if rows, _ := usage.body["rows"].([]any); usage.code != http.StatusOK || len(rows) != 1 || rows[0].(map[string]any)["calls"] != float64(1) {
+	if rows, _ := usage.body["rows"].([]any); usage.code != http.StatusOK || len(rows) != 1 || rows[0].(map[string]any)["calls"] != float64(2) {
 		t.Errorf("usage: %d %v", usage.code, usage.body)
 	}
 

@@ -30,6 +30,7 @@ func (a *API) accessRoutes() {
 	a.mux.HandleFunc("DELETE "+ws+"/groups/{group}/members/{principal}", a.member(a.groupMember(false)))
 	a.mux.HandleFunc("POST "+ws+"/connections", a.member(a.createConnection))
 	a.mux.HandleFunc("POST "+ws+"/gateways", a.member(a.createGateway))
+	a.mux.HandleFunc("PATCH "+ws+"/gateways/{gateway}", a.member(a.updateGateway))
 	a.mux.HandleFunc("PUT "+ws+"/gateways/{gateway}/connections/{connection}", a.member(a.selectConnection(true)))
 	a.mux.HandleFunc("DELETE "+ws+"/gateways/{gateway}/connections/{connection}", a.member(a.selectConnection(false)))
 	a.mux.HandleFunc("POST "+ws+"/grants", a.member(a.createGrant))
@@ -127,6 +128,7 @@ func (a *API) access(w http.ResponseWriter, r *http.Request, _ authn.Account, m 
 		PublicID    string  `json:"public_id"`
 		Name        string  `json:"name"`
 		Kind        string  `json:"kind"`
+		ToolMode    string  `json:"tool_mode"`
 		OwnerID     int64   `json:"owner_id,omitempty"`
 		Connections []int64 `json:"connections"`
 	}
@@ -181,7 +183,7 @@ func (a *API) access(w http.ResponseWriter, r *http.Request, _ authn.Account, m 
 		}
 		rows.Close()
 
-		rows, err = tx.QueryContext(ctx, `SELECT g.id, g.public_id, g.name, g.kind, COALESCE(g.owner_id, 0),
+		rows, err = tx.QueryContext(ctx, `SELECT g.id, g.public_id, g.name, g.kind, g.tool_mode, COALESCE(g.owner_id, 0),
 				COALESCE(array_agg(gc.connection_id) FILTER (WHERE gc.connection_id IS NOT NULL), '{}')
 			FROM gateways g LEFT JOIN gateway_connections gc ON gc.gateway_id = g.id
 			WHERE g.workspace_id = $1 AND ($2 OR g.kind = 'shared' OR g.owner_id = $3) GROUP BY g.id ORDER BY g.id`,
@@ -191,7 +193,7 @@ func (a *API) access(w http.ResponseWriter, r *http.Request, _ authn.Account, m 
 		}
 		for rows.Next() {
 			var x gateway
-			if err := rows.Scan(&x.ID, &x.PublicID, &x.Name, &x.Kind, &x.OwnerID, pq.Array(&x.Connections)); err != nil {
+			if err := rows.Scan(&x.ID, &x.PublicID, &x.Name, &x.Kind, &x.ToolMode, &x.OwnerID, pq.Array(&x.Connections)); err != nil {
 				rows.Close()
 				return err
 			}
@@ -683,4 +685,46 @@ func LoadCallInputs(ctx context.Context, tx *sql.Tx, workspaceID, principalID, g
 		return policy.Request{}, nil, err
 	}
 	return req, grants, nil
+}
+
+// updateGateway: PATCH /api/v1/workspaces/{ws}/gateways/{gateway}
+// {"tool_mode": "direct"|"discovery"} (ADR-0006).
+func (a *API) updateGateway(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
+	gid, ok := pathID(r, "gateway")
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no such gateway")
+		return
+	}
+	var in struct {
+		ToolMode string `json:"tool_mode"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.ToolMode != "direct" && in.ToolMode != "discovery" {
+		writeErr(w, http.StatusBadRequest, "tool_mode must be direct or discovery")
+		return
+	}
+	ctx := r.Context()
+	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
+		var kind string
+		var owner sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT kind, owner_id FROM gateways WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, gid).Scan(&kind, &owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return apiError{http.StatusNotFound, "no such gateway"}
+		}
+		if err != nil {
+			return err
+		}
+		if (kind == "shared" && !isManager(m)) || (kind == "personal" && owner.Int64 != m.PrincipalID) {
+			return apiError{http.StatusForbidden, "you can't change this gateway"}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE gateways SET tool_mode = $1 WHERE workspace_id = $2 AND id = $3`, in.ToolMode, m.WorkspaceID, gid)
+		return err
+	})
+	if err != nil {
+		a.respondErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": gid, "tool_mode": in.ToolMode})
 }
