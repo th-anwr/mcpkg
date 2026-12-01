@@ -1,0 +1,39 @@
+{{define "content"}}
+<div class="narrow prose">
+  <h1>Privacy</h1>
+  <p class="muted">Effective 1 December 2026.</p>
+  <p>{{.Site}} is a catalogue of MCP servers. You can browse it without an account.</p>
+
+  <h2>Signing in</h2>
+  <p>If you sign in with GitHub or Google, we keep:</p>
+  <ul>
+    <li>which provider you used, and your user ID there;</li>
+    <li>your display name;</li>
+    <li>your email address, only if your provider has verified it.</li>
+  </ul>
+  <p>We never see your password. We use these details only to run your account. We don't sell them or use them for advertising.</p>
+
+  <h2>Cookies</h2>
+  <p>We set two cookies, and only when you sign in:</p>
+  <ul>
+    <li><code>mcpkg_signin</code> remembers a sign-in in progress for up to 10 minutes;</li>
+    <li><code>mcpkg_session</code> keeps you signed in for up to 30 days. Our database stores only a hash of it.</li>
+  </ul>
+  <p>There are no advertising or analytics cookies.</p>
+
+  <h2>Server logs</h2>
+  <p>Like most websites, our servers record basic request data, such as IP address, page and time, to keep the service secure and working.</p>
+
+  <h2>Images from other sites</h2>
+  <p>Server READMEs can show badges and images hosted by other services, such as shields.io or GitHub. Your browser loads those directly, so those services see your IP address. We don't tell them which page you were on.</p>
+
+  <h2>Where data is stored</h2>
+  <p>On Amazon Web Services in the United States (us-east-1).</p>
+
+  <h2>Your choices</h2>
+  <p>Signing out deletes your session at once. To see or delete your account data, {{if .Contact}}email <a href="mailto:{{.Contact}}">{{.Contact}}</a>{{else}}open an issue at <a href="https://github.com/th-anwr/mcpkg/issues">github.com/th-anwr/mcpkg</a> without personal details, and we'll reply privately{{end}}.</p>
+
+  <h2>Changes</h2>
+  <p>We'll update this page, and the date above, before adding features that use more data, such as workspaces and shared gateways.</p>
+</div>
+{{end}}

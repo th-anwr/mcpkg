@@ -266,6 +266,7 @@ a.chip:hover { text-decoration: none; border-color: var(--line-strong); }
 
 /* Forms / narrow pages */
 .narrow { max-width: 760px; margin: 0 auto; padding: 30px 0 50px; }
+.signin-buttons { display: flex; flex-direction: column; gap: 10px; max-width: 320px; margin: 18px 0; }
 .submit-form { display: grid; gap: 8px; margin: 18px 0 8px; }
 .submit-form label { font-weight: 600; }
 .submit-form input { padding: 11px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--bg-soft); color: var(--text); font: inherit; }

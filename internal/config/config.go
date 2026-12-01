@@ -61,8 +61,13 @@ type Config struct {
 	WorkerID      string
 	WorkDir       string
 	AdminPassword string
-	Addr          string
-	LogLevel      string
+	// Website sign-in (ADR-0003). A provider is offered only when both its
+	// client ID and secret are set.
+	GitHubClientID, GitHubClientSecret string
+	GoogleClientID, GoogleClientSecret string
+	SessionSecret                      string // signs the sign-in round-trip cookie
+	Addr                               string
+	LogLevel                           string
 }
 
 // Load reads the environment.
@@ -106,10 +111,13 @@ func Load() Config {
 		BenchTimeoutSec: envInt("BENCH_TIMEOUT_SEC", 90),
 		BenchRepoDir:    os.Getenv("BENCH_REPO_DIR"),
 
-		PipelineFile:  env("PIPELINE_FILE", "pipeline.json"),
-		WorkerID:      env("WORKER_ID", hostname()),
-		WorkDir:       env("WORK_DIR", os.TempDir()),
-		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
+		PipelineFile:   env("PIPELINE_FILE", "pipeline.json"),
+		WorkerID:       env("WORKER_ID", hostname()),
+		WorkDir:        env("WORK_DIR", os.TempDir()),
+		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
+		GitHubClientID: os.Getenv("GITHUB_CLIENT_ID"), GitHubClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
+		GoogleClientID: os.Getenv("GOOGLE_CLIENT_ID"), GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
+		SessionSecret: os.Getenv("SESSION_SECRET"),
 		Addr:          env("ADDR", ":8080"),
 		LogLevel:      env("LOG_LEVEL", "info"),
 	}

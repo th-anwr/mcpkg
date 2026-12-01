@@ -27,6 +27,7 @@ import (
 	ttemplate "text/template"
 	"time"
 
+	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/config"
 	"github.com/mcpkg/mcpkg/internal/model"
 	"github.com/mcpkg/mcpkg/internal/store"
@@ -47,6 +48,7 @@ type Server struct {
 	Log      *slog.Logger
 	pages    map[string]*template.Template
 	text     *ttemplate.Template
+	Auth     *authn.Service // nil while sign-in is off (ADR-0003)
 
 	snapMu       sync.Mutex
 	snap         *catalogSnapshot
@@ -145,7 +147,11 @@ func (s *Server) buildSnapshot(ctx context.Context) (*catalogSnapshot, error) {
 // New parses templates.
 func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Logger) (*Server, error) {
 	s := &Server{Cfg: cfg, Store: st, Resolver: res, Log: log, pages: map[string]*template.Template{}}
-	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents"} {
+	if st != nil {
+		s.Auth = authn.New([]*authn.Provider{authn.GitHub(cfg.GitHubClientID, cfg.GitHubClientSecret), authn.Google(cfg.GoogleClientID, cfg.GoogleClientSecret)},
+			authn.DBStore{DB: st.DB}, cfg.SiteURL, cfg.SessionSecret, log)
+	}
+	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "account", "privacy"} {
 		t, err := template.New("layout.html").Funcs(funcs()).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("template %s: %w", page, err)
@@ -179,8 +185,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /badge/{file}", s.badge)
 	mux.HandleFunc("GET /llms.txt", s.llms)
 	mux.HandleFunc("GET /agents", s.agents)
+	mux.HandleFunc("GET /privacy", s.privacy)
 	mux.HandleFunc("GET /submit", s.submitForm)
 	mux.HandleFunc("POST /submit", s.submitPost)
+	mux.HandleFunc("GET /signin", s.signin)
+	mux.HandleFunc("GET /account", s.account)
+	mux.HandleFunc("POST /signout", s.signout)
+	mux.HandleFunc("GET /auth/{provider}/start", s.authStart)
+	mux.HandleFunc("GET /auth/{provider}/callback", s.authCallback)
 	mux.HandleFunc("GET /admin/review", s.adminOnly(s.review))
 	mux.HandleFunc("POST /admin/review/{id}", s.adminOnly(s.reviewPost))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -243,6 +255,11 @@ type pageData struct {
 	Canonical   string
 	Query       string
 	Nav         string
+	SignIn      bool // sign-in is configured (ADR-0003)
+	Providers   []*authn.Provider
+	Next        string
+	Account     *authn.Account
+	Contact     string // privacy contact address, when configured
 
 	Tool       *model.Tool
 	ReadmeHTML template.HTML
@@ -271,7 +288,7 @@ type pageData struct {
 }
 
 func (s *Server) base(title, desc string) pageData {
-	return pageData{Site: s.Cfg.SiteName, SiteURL: s.Cfg.SiteURL, Title: title, Description: desc}
+	return pageData{Site: s.Cfg.SiteName, SiteURL: s.Cfg.SiteURL, Title: title, Description: desc, SignIn: s.Auth != nil}
 }
 
 func (s *Server) render(w http.ResponseWriter, page string, d pageData) {

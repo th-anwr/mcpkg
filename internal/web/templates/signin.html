@@ -1,0 +1,12 @@
+{{define "content"}}
+<div class="narrow">
+  <h1>Sign in</h1>
+  <p class="lede">Sign in with GitHub or Google. We never see your password.</p>
+  {{with .Error}}<div class="callout bad">{{.}}</div>{{end}}
+  <div class="signin-buttons">
+    {{range .Providers}}<a class="btn" href="/auth/{{.Name}}/start?next={{$.Next}}">Continue with {{.Label}}</a>
+    {{end}}
+  </div>
+  <p class="muted small">We keep your name, your provider's user ID and, if your provider has verified it, your email address. Workspaces and shared gateways aren't available yet; signing in now creates your account.</p>
+</div>
+{{end}}

@@ -1,0 +1,86 @@
+package web
+
+import (
+	"net/http"
+
+	"github.com/mcpkg/mcpkg/internal/authn"
+)
+
+// Website sign-in pages (ADR-0003). Every route answers 404 while sign-in is
+// off, so the site behaves as before until OAuth credentials are configured.
+
+func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.Auth.Start(w, r)
+}
+
+func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.Auth.Callback(w, r)
+}
+
+func (s *Server) signin(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	next := authn.SafeNext(r.URL.Query().Get("next"))
+	if _, ok := s.Auth.Current(r); ok {
+		http.Redirect(w, r, next, http.StatusFound)
+		return
+	}
+	d := s.base("Sign in", "Sign in to "+s.Cfg.SiteName+" with GitHub or Google.")
+	d.Nav, d.Providers, d.Next = "account", s.Auth.Providers, next
+	switch r.URL.Query().Get("error") {
+	case "":
+	case "cancelled":
+		d.Error = "Sign-in was cancelled."
+	default:
+		d.Error = "Sign-in didn't complete. Please try again."
+	}
+	s.render(w, "signin", d)
+}
+
+func (s *Server) account(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	a, ok := s.Auth.Current(r)
+	if !ok {
+		http.Redirect(w, r, "/signin?next=/account", http.StatusFound)
+		return
+	}
+	d := s.base("Your account", "")
+	d.Nav, d.Account = "account", &a
+	s.render(w, "account", d)
+}
+
+func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !sameOrigin(r) {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	s.Auth.SignOut(w, r)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// privacy is the privacy policy. Google requires one before it lets the
+// sign-in client go into production.
+func (s *Server) privacy(w http.ResponseWriter, r *http.Request) {
+	d := s.base("Privacy", "What "+s.Cfg.SiteName+" collects and why.")
+	d.Contact = s.Cfg.ContactEmail
+	s.render(w, "privacy", d)
+}

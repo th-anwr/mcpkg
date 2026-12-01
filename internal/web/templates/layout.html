@@ -23,6 +23,7 @@
     <nav class="topnav" aria-label="Main">
       <a href="/search"{{if eq .Nav "search"}} aria-current="page"{{end}}>Browse</a>
       <a href="/agents"{{if eq .Nav "agents"}} aria-current="page"{{end}}>For agents</a>
+      {{if .SignIn}}<a href="/account"{{if eq .Nav "account"}} aria-current="page"{{end}}>Account</a>{{end}}
       <a href="/submit" class="btn-small"{{if eq .Nav "submit"}} aria-current="page"{{end}}>Add a server</a>
     </nav>
   </div>
@@ -41,6 +42,7 @@
       <a href="/llms.txt">llms.txt</a>
       <a href="/v0.1/servers">Subregistry API</a>
       <a href="/submit">Add a server</a>
+      <a href="/privacy">Privacy</a>
     </nav>
   </div>
 </footer>
