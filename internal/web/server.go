@@ -29,6 +29,7 @@ import (
 
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/config"
+	"github.com/mcpkg/mcpkg/internal/console"
 	"github.com/mcpkg/mcpkg/internal/model"
 	"github.com/mcpkg/mcpkg/internal/store"
 	"github.com/mcpkg/mcpkg/internal/submit"
@@ -49,6 +50,7 @@ type Server struct {
 	pages    map[string]*template.Template
 	text     *ttemplate.Template
 	Auth     *authn.Service // nil while sign-in is off (ADR-0003)
+	Console  http.Handler   // the /api/v1/ management API; nil while sign-in is off
 
 	snapMu       sync.Mutex
 	snap         *catalogSnapshot
@@ -150,6 +152,9 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 	if st != nil {
 		s.Auth = authn.New([]*authn.Provider{authn.GitHub(cfg.GitHubClientID, cfg.GitHubClientSecret), authn.Google(cfg.GoogleClientID, cfg.GoogleClientSecret)},
 			authn.DBStore{DB: st.DB}, cfg.SiteURL, cfg.SessionSecret, log)
+		if api := console.New(st.DB, s.Auth, cfg.SiteURL, log); api != nil {
+			s.Console = api
+		}
 	}
 	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "account", "privacy"} {
 		t, err := template.New("layout.html").Funcs(funcs()).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
@@ -193,6 +198,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /signout", s.signout)
 	mux.HandleFunc("GET /auth/{provider}/start", s.authStart)
 	mux.HandleFunc("GET /auth/{provider}/callback", s.authCallback)
+	if s.Console != nil {
+		mux.Handle("/api/v1/", s.Console) // signed-in management API; never under the open CORS rule
+	}
 	mux.HandleFunc("GET /admin/review", s.adminOnly(s.review))
 	mux.HandleFunc("POST /admin/review/{id}", s.adminOnly(s.reviewPost))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +229,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: "+cspImgSrc+"; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/v0.1/") || r.URL.Path == "/llms.txt" || strings.HasSuffix(r.URL.Path, "/install.md") {
+		if (strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/v1/")) || strings.HasPrefix(r.URL.Path, "/v0.1/") || r.URL.Path == "/llms.txt" || strings.HasSuffix(r.URL.Path, "/install.md") {
 			h.Set("Access-Control-Allow-Origin", "*")
 		}
 		rec := &statusRecorder{ResponseWriter: w, code: 200}

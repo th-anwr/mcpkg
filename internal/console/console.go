@@ -1,0 +1,191 @@
+// Package console is the management API behind the workspace dashboard
+// (ADR-0002 step b), served under /api/v1/. Every query about one workspace
+// runs inside InWorkspace, as the mcpkg_tenant role, whose row-level security
+// shows only that workspace's rows (migration 006). The app's own role is used
+// only for account-level steps: listing my workspaces, creating one, finding
+// my membership, and accepting an invitation.
+package console
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mcpkg/mcpkg/internal/authn"
+	"github.com/mcpkg/mcpkg/internal/plan"
+)
+
+// API serves /api/v1/.
+type API struct {
+	DB      *sql.DB
+	Auth    *authn.Service
+	SiteURL string
+	Log     *slog.Logger
+	Now     func() time.Time
+	mux     *http.ServeMux
+}
+
+// New returns nil when there is no database or sign-in is off.
+func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API {
+	if db == nil || auth == nil {
+		return nil
+	}
+	a := &API{DB: db, Auth: auth, SiteURL: strings.TrimRight(siteURL, "/"), Log: log, Now: time.Now, mux: http.NewServeMux()}
+	a.mux.HandleFunc("GET /api/v1/me", a.signedIn(a.me))
+	a.mux.HandleFunc("POST /api/v1/workspaces", a.signedIn(a.createWorkspace))
+	a.mux.HandleFunc("GET /api/v1/workspaces/{ws}", a.member(a.workspace))
+	a.mux.HandleFunc("POST /api/v1/workspaces/{ws}/invites", a.member(a.createInvite))
+	a.mux.HandleFunc("POST /api/v1/invites/accept", a.signedIn(a.acceptInvite))
+	return a
+}
+
+// ServeHTTP refuses state changes that are cross-site or not JSON (a plain
+// HTML form can't send application/json), then routes.
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if !sameOrigin(r) || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			writeErr(w, http.StatusForbidden, "cross-site or non-JSON request refused")
+			return
+		}
+	}
+	a.mux.ServeHTTP(w, r)
+}
+
+// InWorkspace runs fn in a transaction that sees and writes only this
+// workspace's rows, so a mistake in a query can't reach another workspace.
+func InWorkspace(ctx context.Context, db *sql.DB, workspaceID int64, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE mcpkg_tenant`); err != nil {
+		return fmt.Errorf("tenant role: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('mcpkg.workspace_id', $1, true)`, strconv.FormatInt(workspaceID, 10)); err != nil {
+		return fmt.Errorf("tenant scope: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Member is the caller's membership in the workspace named in the URL.
+type Member struct {
+	WorkspaceID int64
+	PublicID    string
+	Name        string
+	PrincipalID int64
+	Role        string // owner, admin, member or auditor
+	Plan        plan.Workspace
+}
+
+type accountHandler func(w http.ResponseWriter, r *http.Request, acct authn.Account)
+type memberHandler func(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member)
+
+func (a *API) signedIn(h accountHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		acct, ok := a.Auth.Current(r)
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, "sign in first")
+			return
+		}
+		h(w, r, acct)
+	}
+}
+
+// member resolves {ws} to the caller's active membership. Workspaces the
+// caller doesn't belong to answer 404, the same as missing ones.
+func (a *API) member(h memberHandler) http.HandlerFunc {
+	return a.signedIn(func(w http.ResponseWriter, r *http.Request, acct authn.Account) {
+		var m Member
+		var paidUntil sql.NullTime
+		err := a.DB.QueryRowContext(r.Context(), `SELECT w.id, w.public_id, w.name, p.id, p.role, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
+			FROM workspaces w JOIN principals p ON p.workspace_id = w.id
+			WHERE w.public_id = $1 AND p.account_id = $2 AND p.kind = 'member' AND p.status = 'active'`,
+			r.PathValue("ws"), acct.ID).Scan(&m.WorkspaceID, &m.PublicID, &m.Name, &m.PrincipalID, &m.Role,
+			&m.Plan.TrialEndsAt, &m.Plan.PaidBlocks, &paidUntil)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, "no such workspace")
+			return
+		}
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
+		m.Plan.PaidUntil = paidUntil.Time
+		h(w, r, acct, m)
+	})
+}
+
+func (a *API) fail(w http.ResponseWriter, err error) {
+	if a.Log != nil {
+		a.Log.Error("console", "err", err)
+	}
+	writeErr(w, http.StatusInternalServerError, "something went wrong")
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// sameOrigin is true when the Origin (or, failing that, the Referer) header
+// names this host.
+func sameOrigin(r *http.Request) bool {
+	src := r.Header.Get("Origin")
+	if src == "" {
+		src = r.Header.Get("Referer")
+	}
+	u, err := url.Parse(src)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+func randomToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func randomID(prefix string) string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return prefix + hex.EncodeToString(b)
+}
+
+func hashToken(t string) []byte {
+	h := sha256.Sum256([]byte(t))
+	return h[:]
+}
