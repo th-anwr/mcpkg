@@ -96,6 +96,31 @@ TEST_DATABASE_URL=... E2E_NETWORK=1 go test ./internal/e2e -run TestFullPipeline
 
 The end-to-end test installs real packages from npm and PyPI. It runs every stage against fake registry/GitHub/OSV/LLM endpoints, then checks the rendered pages and APIs.
 
+## Gateway (beta)
+
+Besides the catalogue, mcpkg runs a gateway for **remote** MCP servers. A workspace gives each gateway one MCP URL. Members get access through grants, credentials stay sealed on the server, and every call is checked and counted. Local servers that run on your own machine never pass through it.
+
+- **Set up:** sign in with GitHub or Google, then open `/console`.
+  - Create a workspace. The first 30 days are free for up to 10 members; after that it's US$5 a month per 10 members.
+  - Add a connection, which is a remote MCP server plus its credential, and put it in a gateway.
+  - Grant people or groups access to the gateway and to tools.
+- **Connect a client:**
+  - claude.ai and Claude Desktop: add a custom connector with the gateway's URL, then click Allow (OAuth 2.1 with PKCE).
+  - Claude Code, Cursor and others: create a gateway token and send it as a bearer header.
+- **What's enforced:**
+  - Adding a connection to a gateway grants nobody anything.
+  - A deny always wins.
+  - Personal connections stay with their owner.
+  - Each workspace's rows are isolated by Postgres row-level security.
+  - Upstream calls refuse private and metadata addresses.
+  - Every call is recorded before it is sent; arguments and results are never stored.
+- **Discovery mode** lists just `search_tools` and `call_tool`, so models load fewer tool schemas.
+- **Not yet:**
+  - Credentials are encrypted at rest with a server key. Protection from the server's operator, using an AWS Nitro Enclave and KMS, is the next security milestone.
+  - Code Mode, a local stdio adapter and payments are planned.
+
+Design decisions live in [docs/adr](docs/adr).
+
 ## Security model (short version)
 
 - Untrusted code only runs in the smoke stage, in throwaway containers with `--network none`, a read-only rootfs, no capabilities, and pid/memory/CPU limits. gVisor is optional. Installs go through an allowlist proxy that reaches npm, PyPI and GitHub only.
