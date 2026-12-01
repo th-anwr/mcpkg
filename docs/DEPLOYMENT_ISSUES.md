@@ -810,7 +810,7 @@ Checked in production:
 - `/signin` offers GitHub and Google. `/account` sends signed-out visitors to `/signin`. `/privacy` is up and linked from the footer.
 - Starting sign-in with GitHub redirects to github.com with the callback `https://mcpkglabs.com/auth/github/callback`.
 - Starting sign-in with Google redirects to accounts.google.com with PKCE (S256) and the callback `https://mcpkglabs.com/auth/google/callback`.
-- A full sign-in needs a person to log in; the owner is testing both providers.
+- The owner signed in with both GitHub and Google (16:40Z). Production has one account per provider, each with a verified email, and sign-out removed the sessions.
 - The first home-page visit after the restart took 17.3 s while the snapshot was built (the follow-up noted under v0.1.7).
 
 CI note: the golangci-lint check ST1003 reported `fakeIdP` in one run and the `IdP` fields only in the next, so one change took two fix-ups (`b6de8fa`, `68c7236`).
