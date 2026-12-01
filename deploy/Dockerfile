@@ -2,7 +2,7 @@
 # Build from the repo root: docker build -f deploy/Dockerfile -t mcpkg:latest .
 # Multi-arch (core = t4g/arm64, workers = amd64): the Go stage runs natively and cross-compiles.
 #   docker buildx build --platform linux/amd64,linux/arm64 -f deploy/Dockerfile .
-FROM --platform=$BUILDPLATFORM golang:1.24-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS build
 ARG TARGETOS=linux
 ARG TARGETARCH
 WORKDIR /src
