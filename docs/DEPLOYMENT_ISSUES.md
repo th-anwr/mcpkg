@@ -16,6 +16,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-11-24 10:53 | `v0.1.4` (`8c7ae64`) | core only; spot workers refused (N30) | Windows 11, Git Bash | Core up. Ships N26, N28 and N29. 9,330 jobs the full disk killed re-queued, plus 173 more `install_failed` smoke tests. No workers, so security and smoke are paused. See "`v0.1.4` deploy". |
 | 2026-11-24 12:40 | `v0.1.5` (`5de9310`) | core only; still no workers (N30) | Windows 11, Git Bash | Up. Fixes N31 and N32, both verified in production. Database container untouched. See "`v0.1.5` deploy". |
 | 2026-12-01 08:05 | `v0.1.5` (`5de9310`) | 2 × c7a.xlarge spot workers, both in us-east-1a | Windows 11, Git Bash | Up. AWS accepts spot launches again (N30). Both workers took security and smoke jobs within a minute. See "Workers back". |
+| 2026-12-01 09:37 | `v0.1.5`, configuration only | core | Windows 11, Git Bash | Up on **https://mcpkglabs.com** (and www) with a Let's Encrypt certificate. HTTP redirects to HTTPS; the bare IP no longer serves the site. See "Domain and HTTPS". |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -41,6 +42,7 @@ ok
 | N31 | Low | A health job dies when fetched text contains a NUL byte, which Postgres rejects | Fixed in `v0.1.5`, verified in production: all 3 READMEs saved |
 | N32 | Low | `push.sh` uploads untracked and git-excluded local folders (`ops/`, `.wt/`) to the box | Fixed in `v0.1.5`, verified in production: no stray copies after the deploy |
 | N33 | Low | A worker takes jobs before its egress proxy is up, so its first few sandbox jobs wait 10 minutes | **Open**: harmless, no attempts lost |
+| N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | **Open** |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
 | N16 | Medium | SSH key saved with Windows line endings | Fixed in `8aba0db` |
@@ -711,3 +713,32 @@ worker-heavy started 08:05:12.647Z, egress-proxy started 08:05:12.766Z, first de
 ```
 
 Both containers start together, and the worker claims its first sandbox jobs about 0.1 seconds before the proxy is attached to its network. Two smoke jobs on each worker waited 10 minutes. The N28 deferral did its job: no attempts were used. Fix when convenient: have the worker wait for the proxy at startup (compose `depends_on` with a health check), or treat "no container is running" as a short retry.
+
+## Domain and HTTPS (2026-12-01)
+
+The owner bought **mcpkglabs.com** at Hostinger. DNS: an A record for `@` pointing to `23.23.102.237`, and a CNAME `www` → `mcpkglabs.com`, with no AAAA record. In `.env`: `SITE_URL=https://mcpkglabs.com`, `DOMAIN="mcpkglabs.com, www.mcpkglabs.com"`, and `META_NAMESPACE=com.mcpkglabs` (it was the placeholder `local.mcpkg`; it is only used in API responses). Then `GATE_SHA=v0.1.5 ./deploy/aws/push.sh core`:
+
+```
+$ curl -fsS https://mcpkglabs.com/healthz
+ok
+$ curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://mcpkglabs.com/
+308 https://mcpkglabs.com/
+issuer=C=US, O=Let's Encrypt, CN=YE2   subject=CN=mcpkglabs.com   notAfter=Mar  1 08:37:15 2027 GMT
+API _meta key: "com.mcpkglabs/trust"
+```
+
+Caddy renews the certificate by itself. `www` got its certificate a few seconds later.
+
+### N34 (Medium, open): the home page is slow
+
+The home page took 3.0–5.3 seconds of server time, and a handful of visits pushed the t4g.small's load to 4–10. It runs seven queries over the whole `tools` table (185k rows) on every visit, with no caching:
+
+```
+stats counts                         147 ms
+per-source counts (jsonb_object_keys) 1103 ms   <- not shown on any web page; only `mcpkg stats` uses it
+top 8 by score: count + page         176 + 153 ms
+recent 8: count + page               144 + 156 ms
+category counts                      185 ms
+```
+
+Fix: compute per-source counts only for the CLI, and cache the home page's data for a minute or so. That should bring the page well under 100 ms on most visits, and it needs a release.
