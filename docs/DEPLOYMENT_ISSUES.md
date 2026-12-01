@@ -17,6 +17,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-11-24 12:40 | `v0.1.5` (`5de9310`) | core only; still no workers (N30) | Windows 11, Git Bash | Up. Fixes N31 and N32, both verified in production. Database container untouched. See "`v0.1.5` deploy". |
 | 2026-12-01 08:05 | `v0.1.5` (`5de9310`) | 2 × c7a.xlarge spot workers, both in us-east-1a | Windows 11, Git Bash | Up. AWS accepts spot launches again (N30). Both workers took security and smoke jobs within a minute. See "Workers back". |
 | 2026-12-01 09:37 | `v0.1.5`, configuration only | core | Windows 11, Git Bash | Up on **https://mcpkglabs.com** (and www) with a Let's Encrypt certificate. HTTP redirects to HTTPS; the bare IP no longer serves the site. See "Domain and HTTPS". |
+| 2026-12-01 10:01 | `v0.1.6` (`07d397c`) | core only, deployed from a separate checkout (`.wt/v016`) so the worker loops keep their `v0.1.5` checkout | Windows 11, Git Bash | Up. Fixes N34: home page server time from 3–5 s to about the same as `/healthz`. Workers stay on `v0.1.5` (the change is web-only). |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -42,7 +43,7 @@ ok
 | N31 | Low | A health job dies when fetched text contains a NUL byte, which Postgres rejects | Fixed in `v0.1.5`, verified in production: all 3 READMEs saved |
 | N32 | Low | `push.sh` uploads untracked and git-excluded local folders (`ops/`, `.wt/`) to the box | Fixed in `v0.1.5`, verified in production: no stray copies after the deploy |
 | N33 | Low | A worker takes jobs before its egress proxy is up, so its first few sandbox jobs wait 10 minutes | **Open**: harmless, no attempts lost |
-| N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | **Open** |
+| N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | Fixed in `v0.1.6`, verified in production |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
 | N16 | Medium | SSH key saved with Windows line endings | Fixed in `8aba0db` |
@@ -742,3 +743,16 @@ category counts                      185 ms
 ```
 
 Fix: compute per-source counts only for the CLI, and cache the home page's data for a minute or so. That should bring the page well under 100 ms on most visits, and it needs a release.
+
+### N34 fixed in `v0.1.6` (2026-12-01 10:01 UTC)
+
+The home page, `/api/stats` and `/llms.txt` now share one catalog snapshot, rebuilt at most once a minute (`07d397c`, CI green, test `TestCatalogSnapshotIsShared`). Measured from the owner's laptop in India after the deploy:
+
+```
+/healthz:   connect 0.280s, tls 0.567s, first byte 0.836s
+/:          connect 0.274s, tls 0.557s, first byte 0.820s   (before: 3.0–5.3 s of server time)
+/api/stats: connect 0.283s, tls 0.577s, first byte 0.851s
+core load average afterwards: 0.39
+```
+
+The home page now answers as fast as `/healthz`. What's left is about three round trips of ~280 ms between India and us-east-1. The first visit after each minute waits for the rebuild (about 1–2 s; 6.8 s on the very first visit after the restart, with cold caches). A CDN in front of the site would cut the remaining distance for visitors far from Virginia.
