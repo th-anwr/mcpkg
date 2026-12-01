@@ -30,6 +30,9 @@ import (
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/config"
 	"github.com/mcpkg/mcpkg/internal/console"
+	"github.com/mcpkg/mcpkg/internal/custody"
+	"github.com/mcpkg/mcpkg/internal/egress"
+	"github.com/mcpkg/mcpkg/internal/gateway"
 	"github.com/mcpkg/mcpkg/internal/model"
 	"github.com/mcpkg/mcpkg/internal/store"
 	"github.com/mcpkg/mcpkg/internal/submit"
@@ -49,8 +52,9 @@ type Server struct {
 	Log      *slog.Logger
 	pages    map[string]*template.Template
 	text     *ttemplate.Template
-	Auth     *authn.Service // nil while sign-in is off (ADR-0003)
-	Console  http.Handler   // the /api/v1/ management API; nil while sign-in is off
+	Auth     *authn.Service   // nil while sign-in is off (ADR-0003)
+	Console  http.Handler     // the /api/v1/ management API; nil while sign-in is off
+	Gateway  *gateway.Gateway // the /mcp/{gateway} endpoint; nil while sign-in is off
 
 	snapMu       sync.Mutex
 	snap         *catalogSnapshot
@@ -167,7 +171,15 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 		s.Auth = authn.New([]*authn.Provider{authn.GitHub(cfg.GitHubClientID, cfg.GitHubClientSecret), authn.Google(cfg.GoogleClientID, cfg.GoogleClientSecret)},
 			authn.DBStore{DB: st.DB}, cfg.SiteURL, cfg.SessionSecret, log)
 		if api := console.New(st.DB, s.Auth, cfg.SiteURL, log); api != nil {
+			// A malformed CUSTODY_KEY stops startup; a missing one only turns off
+			// credential storage (ADR-0004).
+			key, err := custody.NewServerKey(cfg.CustodyKey)
+			if err != nil && !errors.Is(err, custody.ErrNoKey) {
+				return nil, err
+			}
+			api.Custody = key
 			s.Console = api
+			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 		}
 	}
 	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "account", "privacy"} {
@@ -215,6 +227,9 @@ func (s *Server) Handler() http.Handler {
 	if s.Console != nil {
 		mux.Handle("/api/v1/", s.Console) // signed-in management API; never under the open CORS rule
 	}
+	if s.Gateway != nil {
+		mux.Handle("/mcp/{gateway}", s.Gateway.Handler()) // MCP clients, with gateway tokens (ADR-0004)
+	}
 	mux.HandleFunc("GET /admin/review", s.adminOnly(s.review))
 	mux.HandleFunc("POST /admin/review/{id}", s.adminOnly(s.reviewPost))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +275,15 @@ type statusRecorder struct {
 }
 
 func (r *statusRecorder) WriteHeader(code int) { r.code = code; r.ResponseWriter.WriteHeader(code) }
+
+// Flush and Unwrap keep streaming responses (MCP) working through the logger.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func cacheFor(h http.Handler, d time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

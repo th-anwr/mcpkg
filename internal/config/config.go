@@ -66,8 +66,10 @@ type Config struct {
 	GitHubClientID, GitHubClientSecret string
 	GoogleClientID, GoogleClientSecret string
 	SessionSecret                      string // signs the sign-in round-trip cookie
-	Addr                               string
-	LogLevel                           string
+	// CustodyKey seals connection credentials (ADR-0004): base64 of 32 random bytes.
+	CustodyKey string
+	Addr       string
+	LogLevel   string
 }
 
 // Load reads the environment.
@@ -118,6 +120,7 @@ func Load() Config {
 		GitHubClientID: os.Getenv("GITHUB_CLIENT_ID"), GitHubClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
 		GoogleClientID: os.Getenv("GOOGLE_CLIENT_ID"), GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
 		SessionSecret: os.Getenv("SESSION_SECRET"),
+		CustodyKey:    os.Getenv("CUSTODY_KEY"),
 		Addr:          env("ADDR", ":8080"),
 		LogLevel:      env("LOG_LEVEL", "info"),
 	}

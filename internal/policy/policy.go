@@ -163,3 +163,45 @@ func hasGrant(grants []Grant, ok func(Grant) bool) bool {
 	}
 	return false
 }
+
+// EnterGateway decides whether a principal may use a gateway at all: see its
+// tools or hold a token for it. Every call is still checked by Decide.
+func EnterGateway(p Principal, gw Gateway, grants []Grant, now time.Time) Decision {
+	switch {
+	case !p.Active:
+		return deny(ReasonInactive, 0)
+	case p.Role == "auditor":
+		return deny(ReasonAuditor, 0)
+	}
+	applies := func(g Grant) bool {
+		if g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
+			return false
+		}
+		if g.PrincipalID != 0 {
+			return g.PrincipalID == p.ID
+		}
+		for _, id := range p.Groups {
+			if id == g.GroupID {
+				return true
+			}
+		}
+		return false
+	}
+	allowed := false
+	for _, g := range grants {
+		if g.ConnectionID != 0 || g.GatewayID != gw.ID || !applies(g) {
+			continue
+		}
+		if g.Deny {
+			return deny(ReasonDenied, g.ID)
+		}
+		allowed = true
+	}
+	if gw.Personal {
+		allowed = gw.OwnerID == p.ID
+	}
+	if !allowed {
+		return deny(ReasonNoGatewayAccess, 0)
+	}
+	return Decision{Allowed: true, Reason: ReasonAllowed}
+}

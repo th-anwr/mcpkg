@@ -596,38 +596,50 @@ func (a *API) accessPreview(w http.ResponseWriter, r *http.Request, _ authn.Acco
 }
 
 // DecideCall loads what policy.Decide needs for one call and decides it. It
-// must run inside InWorkspace. The gateway's broker will call the same
-// function, so the preview and real calls always agree.
+// must run inside InWorkspace. The gateway broker and the access preview both
+// call it, so the preview and real calls always agree.
 func DecideCall(ctx context.Context, tx *sql.Tx, workspaceID, principalID, gatewayID, connectionID int64, tool string, now time.Time) (policy.Decision, error) {
-	req := policy.Request{Tool: tool, Now: now}
+	req, grants, err := LoadCallInputs(ctx, tx, workspaceID, principalID, gatewayID, connectionID)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+	req.Tool, req.Now = tool, now
+	return policy.Decide(req, grants), nil
+}
+
+// LoadCallInputs loads the principal, gateway, connection and relevant grants
+// for calls through one gateway to one connection. Tool discovery loads them
+// once and decides every tool in memory. Run it inside InWorkspace.
+func LoadCallInputs(ctx context.Context, tx *sql.Tx, workspaceID, principalID, gatewayID, connectionID int64) (policy.Request, []policy.Grant, error) {
+	var req policy.Request
 	var status string
 	err := tx.QueryRowContext(ctx, `SELECT role, status FROM principals WHERE workspace_id = $1 AND id = $2`, workspaceID, principalID).
 		Scan(&req.Principal.Role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
-		return policy.Decision{}, apiError{http.StatusNotFound, "no such member"}
+		return policy.Request{}, nil, apiError{http.StatusNotFound, "no such member"}
 	}
 	if err != nil {
-		return policy.Decision{}, err
+		return policy.Request{}, nil, err
 	}
 	req.Principal.ID, req.Principal.Active = principalID, status == "active"
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(array_agg(group_id), '{}') FROM group_members WHERE workspace_id = $1 AND principal_id = $2`,
 		workspaceID, principalID).Scan(pq.Array(&req.Principal.Groups)); err != nil {
-		return policy.Decision{}, err
+		return policy.Request{}, nil, err
 	}
 
 	var kind string
 	var gOwner sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT kind, owner_id FROM gateways WHERE workspace_id = $1 AND id = $2`, workspaceID, gatewayID).Scan(&kind, &gOwner)
 	if errors.Is(err, sql.ErrNoRows) {
-		return policy.Decision{}, apiError{http.StatusNotFound, "no such gateway"}
+		return policy.Request{}, nil, apiError{http.StatusNotFound, "no such gateway"}
 	}
 	if err != nil {
-		return policy.Decision{}, err
+		return policy.Request{}, nil, err
 	}
 	var selected []int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(array_agg(connection_id), '{}') FROM gateway_connections WHERE workspace_id = $1 AND gateway_id = $2`,
 		workspaceID, gatewayID).Scan(pq.Array(&selected)); err != nil {
-		return policy.Decision{}, err
+		return policy.Request{}, nil, err
 	}
 	req.Gateway = policy.Gateway{ID: gatewayID, Personal: kind == "personal", OwnerID: gOwner.Int64, Connections: map[int64]bool{}}
 	for _, c := range selected {
@@ -638,10 +650,10 @@ func DecideCall(ctx context.Context, tx *sql.Tx, workspaceID, principalID, gatew
 	err = tx.QueryRowContext(ctx, `SELECT owner_id, scope FROM connections WHERE workspace_id = $1 AND id = $2`, workspaceID, connectionID).
 		Scan(&req.Connection.OwnerID, &scope)
 	if errors.Is(err, sql.ErrNoRows) {
-		return policy.Decision{}, apiError{http.StatusNotFound, "no such connection"}
+		return policy.Request{}, nil, apiError{http.StatusNotFound, "no such connection"}
 	}
 	if err != nil {
-		return policy.Decision{}, err
+		return policy.Request{}, nil, err
 	}
 	req.Connection.ID, req.Connection.Personal = connectionID, scope == "personal"
 
@@ -649,7 +661,7 @@ func DecideCall(ctx context.Context, tx *sql.Tx, workspaceID, principalID, gatew
 		COALESCE(connection_id, 0), tool_name, require_approval, expires_at
 		FROM access_grants WHERE workspace_id = $1 AND (gateway_id = $2 OR connection_id = $3)`, workspaceID, gatewayID, connectionID)
 	if err != nil {
-		return policy.Decision{}, err
+		return policy.Request{}, nil, err
 	}
 	defer rows.Close()
 	var grants []policy.Grant
@@ -658,7 +670,7 @@ func DecideCall(ctx context.Context, tx *sql.Tx, workspaceID, principalID, gatew
 		var effect string
 		var exp sql.NullTime
 		if err := rows.Scan(&g.ID, &effect, &g.PrincipalID, &g.GroupID, &g.GatewayID, &g.ConnectionID, &g.Tool, &g.RequireApproval, &exp); err != nil {
-			return policy.Decision{}, err
+			return policy.Request{}, nil, err
 		}
 		g.Deny = effect == "deny"
 		if exp.Valid {
@@ -668,7 +680,7 @@ func DecideCall(ctx context.Context, tx *sql.Tx, workspaceID, principalID, gatew
 		grants = append(grants, g)
 	}
 	if err := rows.Err(); err != nil {
-		return policy.Decision{}, err
+		return policy.Request{}, nil, err
 	}
-	return policy.Decide(req, grants), nil
+	return req, grants, nil
 }

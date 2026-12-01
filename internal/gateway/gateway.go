@@ -1,0 +1,466 @@
+// Package gateway is the MCP endpoint AI clients connect to:
+// <site>/mcp/<gateway public id> (ADR-0004).
+//
+// For each request it:
+//  1. authenticates the client's gateway token, which works for one gateway only;
+//  2. lists the tools the caller may use from that gateway's connections; and
+//  3. brokers each call: decide with the same code as the access preview,
+//     record the call before dispatch, call upstream with the sealed
+//     credential through the egress guard, then record the outcome.
+//
+// Arguments and results pass through but are never stored or logged.
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mcpkg/mcpkg/internal/console"
+	"github.com/mcpkg/mcpkg/internal/custody"
+	"github.com/mcpkg/mcpkg/internal/plan"
+	"github.com/mcpkg/mcpkg/internal/policy"
+)
+
+const (
+	callTimeout = 45 * time.Second // under the web server's 60 s write timeout
+	toolsTTL    = 5 * time.Minute
+	maxTools    = 500
+)
+
+// Gateway serves /mcp/{gateway}.
+type Gateway struct {
+	DB      *sql.DB
+	Custody *custody.ServerKey // nil: no connection can be used
+	HTTP    *http.Client       // must come from egress.Client
+	Log     *slog.Logger
+	Now     func() time.Time
+	Version string
+
+	mu    sync.Mutex
+	tools map[toolsKey]toolsEntry
+}
+
+type toolsKey struct{ connection, version int64 }
+
+type toolsEntry struct {
+	tools []*mcp.Tool
+	at    time.Time
+}
+
+// caller is an authenticated gateway token.
+type caller struct {
+	workspaceID, gatewayID, principalID, tokenID int64
+}
+
+type callerKey struct{}
+
+// connection is one usable upstream server in the gateway.
+type connection struct {
+	id                int64
+	name, endpoint    string
+	credVersion       int64
+	kind, headerName  string
+	keyID             string
+	nonce, ciphertext []byte
+}
+
+// New returns a Gateway. http must be an egress-guarded client.
+func New(db *sql.DB, key *custody.ServerKey, http *http.Client, log *slog.Logger) *Gateway {
+	return &Gateway{DB: db, Custody: key, HTTP: http, Log: log, Now: time.Now, Version: "1", tools: map[toolsKey]toolsEntry{}}
+}
+
+// Handler authenticates, then hands the request to a stateless MCP server
+// built for this caller.
+func (g *Gateway) Handler() http.Handler {
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		c, ok := r.Context().Value(callerKey{}).(caller)
+		if !ok {
+			return nil
+		}
+		return g.serverFor(r.Context(), c)
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		c, code, msg := g.authenticate(r)
+		if code != 0 {
+			if code == http.StatusUnauthorized {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="mcpkg gateway"`)
+			}
+			http.Error(w, msg, code)
+			return
+		}
+		mcpHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
+	})
+}
+
+// authenticate checks the bearer token, that it belongs to this gateway, the
+// workspace's plan, and the caller's current access to the gateway.
+func (g *Gateway) authenticate(r *http.Request) (caller, int, string) {
+	auth := r.Header.Get("Authorization")
+	token, ok := strings.CutPrefix(auth, "Bearer ")
+	if !ok || !strings.HasPrefix(token, console.TokenPrefix) {
+		return caller{}, http.StatusUnauthorized, "send your mcpkg gateway token as 'Authorization: Bearer mcpkg_gw_...'"
+	}
+	sum := sha256.Sum256([]byte(token))
+	var c caller
+	var publicID string
+	var expires time.Time
+	var revoked bool
+	var p plan.Workspace
+	var paidUntil sql.NullTime
+	ctx := r.Context()
+	// Account-level lookup by token hash, before any workspace is known.
+	err := g.DB.QueryRowContext(ctx, `SELECT t.id, t.workspace_id, t.gateway_id, t.principal_id, t.expires_at, t.revoked_at IS NOT NULL,
+			gw.public_id, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
+		FROM gateway_tokens t
+		JOIN gateways gw ON gw.workspace_id = t.workspace_id AND gw.id = t.gateway_id
+		JOIN workspaces w ON w.id = t.workspace_id
+		WHERE t.token_hash = $1`, sum[:]).Scan(&c.tokenID, &c.workspaceID, &c.gatewayID, &c.principalID, &expires, &revoked,
+		&publicID, &p.TrialEndsAt, &p.PaidBlocks, &paidUntil)
+	now := g.Now()
+	switch {
+	case errors.Is(err, sql.ErrNoRows), err == nil && (revoked || !now.Before(expires)):
+		return caller{}, http.StatusUnauthorized, "this gateway token is unknown, revoked or expired"
+	case err != nil:
+		g.logErr("token lookup", err)
+		return caller{}, http.StatusInternalServerError, "something went wrong"
+	case publicID != r.PathValue("gateway"):
+		return caller{}, http.StatusForbidden, "this token belongs to a different gateway"
+	}
+	p.PaidUntil = paidUntil.Time
+	if !p.GatewayAllowed(now) {
+		return caller{}, http.StatusPaymentRequired, "plan_required: the workspace's free month is over"
+	}
+	var d policy.Decision
+	err = console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		var err error
+		if d, err = console.DecideGateway(ctx, tx, c.workspaceID, c.principalID, c.gatewayID, now); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE gateway_tokens SET last_used_at = now()
+			WHERE workspace_id = $1 AND id = $2 AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')`, c.workspaceID, c.tokenID)
+		return err
+	})
+	if err != nil {
+		g.logErr("gateway access", err)
+		return caller{}, http.StatusInternalServerError, "something went wrong"
+	}
+	if !d.Allowed {
+		return caller{}, http.StatusForbidden, "no access to this gateway: " + d.Reason
+	}
+	return c, 0, ""
+}
+
+// connections lists the gateway's connections that have a credential.
+func (g *Gateway) connections(ctx context.Context, c caller) ([]connection, error) {
+	var out []connection
+	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cc.version, cc.kind, cc.header_name, cc.key_id, cc.nonce, cc.ciphertext
+			FROM gateway_connections gc
+			JOIN connections cn ON cn.workspace_id = gc.workspace_id AND cn.id = gc.connection_id
+			JOIN connection_credentials cc ON cc.connection_id = cn.id
+			WHERE gc.workspace_id = $1 AND gc.gateway_id = $2 AND cn.status = 'ready' ORDER BY cn.id`, c.workspaceID, c.gatewayID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var x connection
+			if err := rows.Scan(&x.id, &x.name, &x.endpoint, &x.credVersion, &x.kind, &x.headerName, &x.keyID, &x.nonce, &x.ciphertext); err != nil {
+				return err
+			}
+			out = append(out, x)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// serverFor builds an MCP server holding exactly the tools this caller may
+// call. Every call is decided again at call time, so grants removed after
+// discovery still take effect (G04).
+func (g *Gateway) serverFor(ctx context.Context, c caller) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "mcpkg-gateway", Version: g.Version}, nil)
+	conns, err := g.connections(ctx, c)
+	if err != nil {
+		g.logErr("list connections", err)
+		return srv
+	}
+	seen := map[string]bool{}
+	for _, conn := range conns {
+		var req policy.Request
+		var grants []policy.Grant
+		err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+			var err error
+			req, grants, err = console.LoadCallInputs(ctx, tx, c.workspaceID, c.principalID, c.gatewayID, conn.id)
+			return err
+		})
+		if err != nil {
+			g.logErr("load access", err)
+			continue
+		}
+		upstream, err := g.upstreamTools(ctx, c, conn)
+		if err != nil {
+			g.logWarn("upstream tools/list failed", "connection", conn.id, "err", err)
+			continue
+		}
+		for _, t := range upstream {
+			req.Tool, req.Now = t.Name, g.Now()
+			if d := policy.Decide(req, grants); !d.Allowed || d.RequireApproval {
+				continue // approvals aren't supported yet, so such tools stay hidden
+			}
+			name := exposedName(conn.id, t.Name)
+			if seen[name] || len(seen) >= maxTools {
+				continue
+			}
+			seen[name] = true
+			srv.AddTool(&mcp.Tool{
+				Name:        name,
+				Title:       t.Title,
+				Description: describe(conn.name, t.Description),
+				InputSchema: objectSchema(t.InputSchema),
+				Annotations: t.Annotations,
+			}, g.handlerFor(c, conn, t.Name))
+		}
+	}
+	return srv
+}
+
+// upstreamTools returns the connection's tools, cached per credential
+// version.
+func (g *Gateway) upstreamTools(ctx context.Context, c caller, conn connection) ([]*mcp.Tool, error) {
+	key := toolsKey{conn.id, conn.credVersion}
+	g.mu.Lock()
+	e, ok := g.tools[key]
+	g.mu.Unlock()
+	if ok && g.Now().Sub(e.at) < toolsTTL {
+		return e.tools, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	sess, err := g.dial(ctx, c, conn)
+	if err != nil {
+		return nil, err
+	}
+	defer sess.Close()
+	var tools []*mcp.Tool
+	params := &mcp.ListToolsParams{}
+	for page := 0; page < 10; page++ {
+		res, err := sess.ListTools(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, res.Tools...)
+		if res.NextCursor == "" || len(tools) >= maxTools {
+			break
+		}
+		params = &mcp.ListToolsParams{Cursor: res.NextCursor}
+	}
+	g.mu.Lock()
+	g.tools[key] = toolsEntry{tools: tools, at: g.Now()}
+	g.mu.Unlock()
+	return tools, nil
+}
+
+// handlerFor brokers one tool: decide, record, dispatch, record.
+func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args := req.Params.Arguments
+		start := g.Now()
+		var d policy.Decision
+		var invID int64
+		err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+			var err error
+			if d, err = console.DecideCall(ctx, tx, c.workspaceID, c.principalID, c.gatewayID, conn.id, tool, start); err != nil {
+				return err
+			}
+			reason, state := d.Reason, "admitted"
+			if d.Allowed && d.RequireApproval {
+				reason = "approval_required" // not supported yet: never dispatch
+			}
+			if !d.Allowed || d.RequireApproval {
+				state = "denied"
+			}
+			return tx.QueryRowContext(ctx, `INSERT INTO invocations (workspace_id, gateway_id, connection_id, principal_id, token_id, tool_name,
+					decision, grant_id, state, request_bytes, finished_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, 0), $9, $10, CASE WHEN $9 = 'denied' THEN now() END) RETURNING id`,
+				c.workspaceID, c.gatewayID, conn.id, c.principalID, c.tokenID, tool, reason, d.GrantID, state, len(args)).Scan(&invID)
+		})
+		if err != nil {
+			g.logErr("admit call", err)
+			return errorResult("mcpkg couldn't record this call, so it was not sent."), nil
+		}
+		if !d.Allowed {
+			return errorResult("Access denied (" + d.Reason + "). Ask a workspace owner or admin for access."), nil
+		}
+		if d.RequireApproval {
+			return errorResult("This tool needs approval, which mcpkg doesn't support yet, so the call was not sent."), nil
+		}
+
+		cctx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
+		sess, err := g.dial(cctx, c, conn)
+		if err != nil {
+			g.finish(c, invID, "failed", "connect", len(args), 0, start)
+			return errorResult("mcpkg couldn't reach the upstream server, so the call was not sent."), nil
+		}
+		defer sess.Close()
+		g.mark(c, invID, "dispatched")
+		res, err := sess.CallTool(cctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			// It may or may not have run upstream: never retry automatically (M01).
+			g.finish(c, invID, "unknown", "transport", len(args), 0, start)
+			return errorResult("The upstream server didn't answer, so this call may or may not have run. It was not retried."), nil
+		}
+		out, _ := json.Marshal(res)
+		class := ""
+		if res.IsError {
+			class = "tool_error"
+		}
+		g.finish(c, invID, "succeeded", class, len(args), len(out), start)
+		return res, nil
+	}
+}
+
+// dial opens a session with the upstream server, adding the credential only
+// to requests for the connection's own host.
+func (g *Gateway) dial(ctx context.Context, c caller, conn connection) (*mcp.ClientSession, error) {
+	header, value, err := g.credential(c, conn)
+	if err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(conn.endpoint)
+	if err != nil {
+		return nil, err
+	}
+	hc := &http.Client{
+		Transport:     credentialTransport{base: g.HTTP.Transport, host: u.Host, header: header, value: value},
+		Timeout:       g.HTTP.Timeout,
+		CheckRedirect: g.HTTP.CheckRedirect,
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "mcpkg-gateway", Version: g.Version}, nil)
+	return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: conn.endpoint, HTTPClient: hc, MaxRetries: 1}, nil)
+}
+
+// credential opens the sealed credential for this connection.
+func (g *Gateway) credential(c caller, conn connection) (header, value string, err error) {
+	if conn.kind == "none" {
+		return "", "", nil
+	}
+	if g.Custody == nil {
+		return "", "", custody.ErrNoKey
+	}
+	plain, err := g.Custody.Open(custody.Sealed{KeyID: conn.keyID, Nonce: conn.nonce, Ciphertext: conn.ciphertext},
+		custody.Binding{WorkspaceID: c.workspaceID, ConnectionID: conn.id, Version: conn.credVersion, Kind: conn.kind, HeaderName: conn.headerName})
+	if err != nil {
+		return "", "", err
+	}
+	if conn.kind == "bearer" {
+		return "Authorization", "Bearer " + string(plain), nil
+	}
+	return conn.headerName, string(plain), nil
+}
+
+type credentialTransport struct {
+	base          http.RoundTripper
+	host          string
+	header, value string
+}
+
+func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.header != "" && strings.EqualFold(r.URL.Host, t.host) {
+		r = r.Clone(r.Context())
+		r.Header.Set(t.header, t.value)
+	}
+	return t.base.RoundTrip(r)
+}
+
+// mark and finish update the ledger with a fresh context, so the outcome is
+// recorded even when the client has gone away.
+func (g *Gateway) mark(c caller, invID int64, state string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE invocations SET state = $1 WHERE workspace_id = $2 AND id = $3`, state, c.workspaceID, invID)
+		return err
+	})
+	if err != nil {
+		g.logErr("mark call", err)
+	}
+}
+
+func (g *Gateway) finish(c caller, invID int64, state, class string, reqBytes, respBytes int, start time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE invocations SET state = $1, error_class = $2, request_bytes = $3, response_bytes = $4,
+				est_tokens = ($3 + $4) / 4, duration_ms = $5, finished_at = now() WHERE workspace_id = $6 AND id = $7`,
+			state, class, reqBytes, respBytes, int(g.Now().Sub(start)/time.Millisecond), c.workspaceID, invID)
+		return err
+	})
+	if err != nil {
+		g.logErr("finish call", err)
+	}
+}
+
+var unsafeName = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// exposedName keeps tool names stable across connection renames (G06):
+// c<connection id>__<tool>.
+func exposedName(connectionID int64, tool string) string {
+	name := "c" + strconv.FormatInt(connectionID, 10) + "__" + unsafeName.ReplaceAllString(tool, "_")
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	return name
+}
+
+func describe(connName, desc string) string {
+	if len(desc) > 1024 {
+		desc = desc[:1024]
+	}
+	return fmt.Sprintf("[%s] %s", connName, desc)
+}
+
+// objectSchema passes the upstream input schema through when it is a JSON
+// object schema, and otherwise accepts any object.
+func objectSchema(s any) any {
+	b, err := json.Marshal(s)
+	if err == nil {
+		var m map[string]any
+		if json.Unmarshal(b, &m) == nil && m["type"] == "object" {
+			return json.RawMessage(b)
+		}
+	}
+	return json.RawMessage(`{"type":"object"}`)
+}
+
+func errorResult(msg string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}
+}
+
+func (g *Gateway) logErr(what string, err error) {
+	if g.Log != nil {
+		g.Log.Error("gateway: "+what, "err", err)
+	}
+}
+
+func (g *Gateway) logWarn(msg string, args ...any) {
+	if g.Log != nil {
+		g.Log.Warn("gateway: "+msg, args...)
+	}
+}

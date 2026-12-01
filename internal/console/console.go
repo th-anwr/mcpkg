@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/mcpkg/mcpkg/internal/authn"
+	"github.com/mcpkg/mcpkg/internal/custody"
 	"github.com/mcpkg/mcpkg/internal/plan"
 )
 
@@ -34,6 +35,7 @@ type API struct {
 	SiteURL string
 	Log     *slog.Logger
 	Now     func() time.Time
+	Custody *custody.ServerKey // nil when CUSTODY_KEY is unset: credentials can't be stored
 	mux     *http.ServeMux
 }
 
@@ -49,6 +51,7 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API
 	a.mux.HandleFunc("POST /api/v1/workspaces/{ws}/invites", a.member(a.createInvite))
 	a.mux.HandleFunc("POST /api/v1/invites/accept", a.signedIn(a.acceptInvite))
 	a.accessRoutes()
+	a.callRoutes()
 	return a
 }
 

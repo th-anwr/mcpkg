@@ -7,7 +7,7 @@
 CREATE TABLE connection_credentials (
   connection_id BIGINT PRIMARY KEY,
   workspace_id  BIGINT NOT NULL,
-  kind          TEXT NOT NULL CHECK (kind IN ('bearer', 'header')),
+  kind          TEXT NOT NULL CHECK (kind IN ('bearer', 'header', 'none')),
   header_name   TEXT NOT NULL DEFAULT 'Authorization',
   key_id        TEXT NOT NULL,              -- which custody key sealed it
   nonce         BYTEA NOT NULL,

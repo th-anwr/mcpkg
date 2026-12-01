@@ -7,6 +7,8 @@ package egress
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -21,6 +23,9 @@ type Options struct {
 	// AllowLoopback lets tests reach httptest servers. Production code must
 	// never set it.
 	AllowLoopback bool
+	// RootCAs replaces the system roots; tests use it to trust httptest
+	// TLS servers.
+	RootCAs *x509.CertPool
 }
 
 var extraBlocked = []netip.Prefix{
@@ -93,6 +98,7 @@ func Client(o Options) *http.Client {
 			}
 			return nil, lastErr
 		},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: o.RootCAs},
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,

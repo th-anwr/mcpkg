@@ -89,3 +89,27 @@ func TestApprovalComesFromOneGrant(t *testing.T) {
 		t.Errorf("a grant without approval covers the call on its own: got %+v", d)
 	}
 }
+
+func TestEnterGateway(t *testing.T) {
+	cases := []struct {
+		name   string
+		p      Principal
+		gw     Gateway
+		grants []Grant
+		reason string
+	}{
+		{"no grant", bob, shared, nil, ReasonNoGatewayAccess},
+		{"group grant", bob, shared, []Grant{engUsesShared}, ReasonAllowed},
+		{"deny wins", bob, shared, []Grant{engUsesShared, {ID: 30, Deny: true, PrincipalID: 2, GatewayID: 100}}, ReasonDenied},
+		{"connection grants don't open the gateway", bob, shared, []Grant{bobUsesConn}, ReasonNoGatewayAccess},
+		{"expired grant", bob, shared, []Grant{{ID: 31, GroupID: 10, GatewayID: 100, ExpiresAt: &past}}, ReasonNoGatewayAccess},
+		{"personal: owner", alice, mine, nil, ReasonAllowed},
+		{"personal: others, even with a grant", bob, mine, []Grant{{ID: 32, PrincipalID: 2, GatewayID: 200}}, ReasonNoGatewayAccess},
+		{"auditor", Principal{ID: 3, Role: "auditor", Active: true}, shared, []Grant{{ID: 33, PrincipalID: 3, GatewayID: 100}}, ReasonAuditor},
+	}
+	for _, c := range cases {
+		if d := EnterGateway(c.p, c.gw, c.grants, now); d.Reason != c.reason || d.Allowed != (c.reason == ReasonAllowed) {
+			t.Errorf("%s: got %+v, want %s", c.name, d, c.reason)
+		}
+	}
+}
