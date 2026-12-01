@@ -50,6 +50,8 @@ ok
 | N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | Fixed in `v0.1.6`, verified in production |
 | N35 | Medium | The first home-page visit after each minute waits for the snapshot rebuild (4.8 s to first byte) | Fixed in `v0.1.7`, verified in production |
 | N36 | Medium | Smoke tests capped the scan at about 3,300 servers an hour (2 slots per worker) while security slots were about to sit idle | Fixed in `v0.1.10` (4 smoke, 1 security per worker) |
+| N37 | Low | First home-page visit after every core restart took 17–19 s (snapshot built on demand) | Fixed on branch `feat/gateway-calls` (`f9199a4`): built at server start |
+| N38 | Medium | Search for a broad term took about 3 s (42k matches ranked, then counted exactly) | Fixed on branch `feat/gateway-calls` (`1c5088f`): count capped at 1,000+, popular searches cached 5 min |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
 | N16 | Medium | SSH key saved with Windows line endings | Fixed in `8aba0db` |
@@ -848,3 +850,15 @@ Fix: `pipeline.json` now gives each heavy worker 4 smoke slots and 1 security sl
 Before the deploy, the idle guard on each worker was changed. It stopped a box after 60 minutes with no `stage done` in the container logs, and a redeploy recreates the container and empties its logs. It now skips containers younger than 70 minutes. The private `ops/scale/guard.sh` installs the same version.
 
 Right after the deploy (19:04Z), each worker ran 4 smoke and 1 security jobs, and no jobs died. Load rose to 6.7–10 on 4 vCPUs while memory stayed near 1 GB. Smoke throughput still needs measuring over a full hour, because the mix of quick skips and real installs varies.
+
+### N37 and N38: cold home page and slow search (2026-12-02)
+
+**N37.** After the v0.1.8 and v0.1.9 restarts, the first home-page visit took 17.3 s and 18.9 s, because the first catalog snapshot was built inside that request. `serve` now builds it in the background at startup (`f9199a4`).
+
+**N38.** `EXPLAIN ANALYZE` on production showed that "github" matches 42,074 listed servers. Ranking them used a parallel sequential scan: 1,257 ms, with 31,593 of about 65,000 buffers read from disk on the 2 GB core. The exact `count(*)` repeated the same scan, so a search took about 2.4 s on the server.
+
+Fix (`1c5088f`):
+- The count stops at 1,001 rows. The page shows "1,000+" and the JSON API returns `total_is_lower_bound`.
+- Repeated searches are served from a bounded 5-minute in-memory cache.
+
+A narrower search table would make the first, uncached ranking faster too; that's left for later.
