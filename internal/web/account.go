@@ -84,3 +84,33 @@ func (s *Server) privacy(w http.ResponseWriter, r *http.Request) {
 	d.Contact = s.Cfg.ContactEmail
 	s.render(w, "privacy", d)
 }
+
+// consolePage is the workspace dashboard; console.js drives it through
+// /api/v1/.
+func (s *Server) consolePage(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil || s.Console == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := s.Auth.Current(r); !ok {
+		http.Redirect(w, r, "/signin?next=/console", http.StatusFound)
+		return
+	}
+	d := s.base("Console", "")
+	d.Nav = "account"
+	s.render(w, "console", d)
+}
+
+// invitePage accepts /invite#token. The token stays in the fragment, which
+// browsers never send to the server, so it can't leak into logs.
+func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil || s.Console == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	d := s.base("Invitation", "")
+	s.render(w, "invite", d)
+}

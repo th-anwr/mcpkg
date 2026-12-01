@@ -82,3 +82,32 @@ func TestPrivacyPage(t *testing.T) {
 		t.Errorf("privacy page: HTTP %d\n%s", rec.Code, body)
 	}
 }
+
+func TestConsolePages(t *testing.T) {
+	cfg := config.Config{SiteName: "mcpkg", SiteURL: "https://mcpkg.test"}
+	s, err := New(cfg, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	for _, p := range []string{"/console", "/invite"} {
+		if rec := get(p); rec.Code != http.StatusNotFound {
+			t.Errorf("sign-in off: GET %s = %d, want 404", p, rec.Code)
+		}
+	}
+	s.Auth = authn.New([]*authn.Provider{authn.GitHub("id", "secret")}, noSessions{}, cfg.SiteURL, "key", nil)
+	s.Console = http.NotFoundHandler() // any non-nil API turns the pages on
+	if rec := get("/console"); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/signin?next=/console" {
+		t.Errorf("signed-out console: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := get("/invite"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `src="/static/console.js"`) {
+		t.Errorf("invite page: %d", rec.Code)
+	}
+	if rec := get("/static/console.js"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "innerHTML") {
+		t.Errorf("console.js: %d (and it must never use innerHTML)", rec.Code)
+	}
+}

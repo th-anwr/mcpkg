@@ -219,7 +219,7 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 		}
 	}
-	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "account", "privacy"} {
+	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "account", "privacy", "console", "invite"} {
 		t, err := template.New("layout.html").Funcs(funcs()).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("template %s: %w", page, err)
@@ -259,6 +259,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /signin", s.signin)
 	mux.HandleFunc("GET /account", s.account)
 	mux.HandleFunc("POST /signout", s.signout)
+	mux.HandleFunc("GET /console", s.consolePage)
+	mux.HandleFunc("GET /invite", s.invitePage)
 	mux.HandleFunc("GET /auth/{provider}/start", s.authStart)
 	mux.HandleFunc("GET /auth/{provider}/callback", s.authCallback)
 	if s.Console != nil {
