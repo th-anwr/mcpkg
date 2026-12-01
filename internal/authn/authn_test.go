@@ -73,18 +73,18 @@ func (m *memStore) DeleteSession(_ context.Context, h []byte) error {
 	return nil
 }
 
-// fakeIdP plays both providers' token and user endpoints and records the
+// fakeIDP plays both providers' token and user endpoints and records the
 // PKCE verifier of the last token request.
-type fakeIdP struct {
+type fakeIDP struct {
 	mu       sync.Mutex
 	verifier string
 }
 
-func (f *fakeIdP) lastVerifier() string { f.mu.Lock(); defer f.mu.Unlock(); return f.verifier }
+func (f *fakeIDP) lastVerifier() string { f.mu.Lock(); defer f.mu.Unlock(); return f.verifier }
 
-func newTestService(t *testing.T) (*Service, *memStore, *fakeIdP) {
+func newTestService(t *testing.T) (*Service, *memStore, *fakeIDP) {
 	t.Helper()
-	idp := &fakeIdP{}
+	idp := &fakeIDP{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
