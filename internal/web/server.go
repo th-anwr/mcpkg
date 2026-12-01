@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	ttemplate "text/template"
 	"time"
 
@@ -46,6 +47,62 @@ type Server struct {
 	Log      *slog.Logger
 	pages    map[string]*template.Template
 	text     *ttemplate.Template
+
+	snapMu sync.Mutex
+	snap   *catalogSnapshot
+}
+
+// catalogSnapshot holds the catalog-wide numbers and lists shown by the home
+// page, /api/stats and /llms.txt. Computing them scans the whole tools table
+// (about 2 seconds of database time with 185k tools, N34), so they are built
+// at most once per snapshotTTL and shared by every visitor.
+type catalogSnapshot struct {
+	at          time.Time
+	stats       store.Stats
+	top, recent []*model.Tool
+	categories  []store.CategoryCount
+}
+
+const snapshotTTL = time.Minute
+
+// catalog returns the current snapshot, rebuilding it when it is older than
+// snapshotTTL. If a rebuild fails, the previous snapshot is served instead.
+func (s *Server) catalog() (*catalogSnapshot, error) {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+	if s.snap != nil && time.Since(s.snap.at) < snapshotTTL {
+		return s.snap, nil
+	}
+	// Not the request's context: a visitor who leaves must not cancel the
+	// rebuild that everyone else is waiting for.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	n, err := s.buildSnapshot(ctx)
+	if err != nil {
+		if s.snap != nil {
+			s.Log.Warn("catalog snapshot rebuild failed; serving the previous one", "err", err, "age", time.Since(s.snap.at).Round(time.Second))
+			return s.snap, nil
+		}
+		return nil, err
+	}
+	s.snap = n
+	return n, nil
+}
+
+func (s *Server) buildSnapshot(ctx context.Context) (*catalogSnapshot, error) {
+	n := &catalogSnapshot{at: time.Now()}
+	var err error
+	if n.stats, err = s.Store.Stats(ctx); err != nil {
+		return nil, err
+	}
+	if n.top, _, err = s.Store.Search(ctx, store.SearchParams{Sort: "score", Limit: 8, SmokeStatus: "works"}); err != nil {
+		return nil, err
+	}
+	if n.recent, _, err = s.Store.Search(ctx, store.SearchParams{Sort: "recent", Limit: 8}); err != nil {
+		return nil, err
+	}
+	n.categories, _ = s.Store.CategoryCounts(ctx)
+	return n, nil
 }
 
 // New parses templates.
@@ -217,22 +274,13 @@ func (s *Server) serverError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	d := s.base(s.Cfg.SiteName+": every open-source MCP server, tested", "Search open-source MCP servers with health, security and smoke-test results, plus exact install steps for any MCP client.")
-	var err error
-	if d.Stats, err = s.Store.Stats(ctx); err != nil {
+	snap, err := s.catalog()
+	if err != nil {
 		s.serverError(w, err)
 		return
 	}
-	if d.Top, _, err = s.Store.Search(ctx, store.SearchParams{Sort: "score", Limit: 8, SmokeStatus: "works"}); err != nil {
-		s.serverError(w, err)
-		return
-	}
-	if d.Recent, _, err = s.Store.Search(ctx, store.SearchParams{Sort: "recent", Limit: 8}); err != nil {
-		s.serverError(w, err)
-		return
-	}
-	d.Categories, _ = s.Store.CategoryCounts(ctx)
+	d.Stats, d.Top, d.Recent, d.Categories = snap.stats, snap.top, snap.recent, snap.categories
 	d.Nav = "home"
 	s.render(w, "home", d)
 }
@@ -426,16 +474,19 @@ func (s *Server) searchJSON(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) statsJSON(w http.ResponseWriter, r *http.Request) {
-	st, err := s.Store.Stats(r.Context())
+	snap, err := s.catalog()
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "stats failed"})
 		return
 	}
-	writeJSON(w, 200, st)
+	writeJSON(w, 200, snap.stats)
 }
 
 func (s *Server) llms(w http.ResponseWriter, r *http.Request) {
-	st, _ := s.Store.Stats(r.Context())
+	var st store.Stats
+	if snap, err := s.catalog(); err == nil {
+		st = snap.stats
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_ = s.text.ExecuteTemplate(w, "llms.txt.tmpl", map[string]any{"Site": s.Cfg.SiteName, "SiteURL": s.Cfg.SiteURL, "Stats": st})
 }
