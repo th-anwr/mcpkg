@@ -21,6 +21,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-12-01 15:21 | `v0.1.7` (`42b45a2`) | core only, deployed from a separate checkout (`.wt/sitefix`, own `.env` with v0.1.7 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Readable README tables, parsed front matter, badges load, "License not confirmed", honest labels; N35 fixed. |
 | 2026-12-01 16:32 | `v0.1.8` (`68c7236`) | core only, from a separate checkout (`.wt/gateway`, own `.env` with v0.1.8 images and the OAuth client settings); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Sign-in with GitHub and Google, /privacy, gateway tables (004) and sessions (005) created, still empty. |
 | 2026-12-01 17:16 | `v0.1.9` (`e70a15b`) | core only, from `.wt/gateway` (same `.env`, v0.1.9 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Management API under /api/v1/ (workspaces, invites, groups, connections, gateways, grants, access preview); row-level security on 10 tables. |
+| 2026-12-01 19:01–19:04 | `v0.1.10` (`fb45b17`) | the 3 workers only, one at a time, from `.wt/workers` (worker `.env`, v0.1.10 images, no sign-in secrets); core stays on `v0.1.9` | Windows 11, Git Bash | Up. 4 smoke slots and 1 security slot per worker (was 2 and 2); restart-safe idle guard installed first. |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -48,6 +49,7 @@ ok
 | N33 | Low | A worker takes jobs before its egress proxy is up, so its first few sandbox jobs wait 10 minutes | **Open**: harmless, no attempts lost |
 | N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | Fixed in `v0.1.6`, verified in production |
 | N35 | Medium | The first home-page visit after each minute waits for the snapshot rebuild (4.8 s to first byte) | Fixed in `v0.1.7`, verified in production |
+| N36 | Medium | Smoke tests capped the scan at about 3,300 servers an hour (2 slots per worker) while security slots were about to sit idle | Fixed in `v0.1.10` (4 smoke, 1 security per worker) |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
 | N16 | Medium | SSH key saved with Windows line endings | Fixed in `8aba0db` |
@@ -829,3 +831,20 @@ Checked in production:
 - `/api/v1/` sends no `Access-Control-Allow-Origin` header; the public `/api/search` still sends `*`.
 - `/signin` and `/privacy` still answer 200.
 - The first home-page visit after the restart again took 18.9 s (the snapshot follow-up from v0.1.7).
+
+### N36: smoke tests were the bottleneck; v0.1.10 on the workers (2026-12-01 19:04 UTC)
+
+Measured at 18:43Z on the core database:
+
+- In the past hour: 3,313 smoke, 14,146 security, 3,313 render and 3,315 enrich jobs finished.
+- In the queue: 114,265 smoke jobs and 24,728 security jobs. The security queue would have drained in about 2 hours, leaving its slots idle.
+- The hourly dip to 2,563 at 16:00 was the v0.1.8 core restart; the next hour caught up with 6,226.
+- Of the 1,460 dead jobs, 1,432 are old "no space left on device" failures, and every one has a newer job for the same tool and stage. The rest are genuine: oversized archives (18) and git clones killed or failed (about 10).
+- The 46,736 queued health jobs are scheduled weekly re-checks, not a backlog.
+- Workers had disk at 16–20%, memory about 1.4 of 7.7 GB, and load 3–4 on 4 vCPUs.
+
+Fix: `pipeline.json` now gives each heavy worker 4 smoke slots and 1 security slot (`fb45b17`), released as `v0.1.10` and deployed to the 3 workers one at a time.
+
+Before the deploy, the idle guard on each worker was changed. It stopped a box after 60 minutes with no `stage done` in the container logs, and a redeploy recreates the container and empties its logs. It now skips containers younger than 70 minutes. The private `ops/scale/guard.sh` installs the same version.
+
+Right after the deploy (19:04Z), each worker ran 4 smoke and 1 security jobs, and no jobs died. Load rose to 6.7–10 on 4 vCPUs while memory stayed near 1 GB. Smoke throughput still needs measuring over a full hour, because the mix of quick skips and real installs varies.
