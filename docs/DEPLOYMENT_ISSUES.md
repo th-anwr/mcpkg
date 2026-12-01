@@ -693,6 +693,16 @@ Both workers landed in us-east-1a, so a single spot event can reclaim both (N23)
 
 At 08:14 UTC the user approved two more spot workers once AWS raises the limit to 16 vCPUs, so the script now aims for four. A third launch is still refused (`MaxSpotInstanceCountExceeded`), so it retries every 10 minutes until about 19:14 UTC. Four workers cost about $9.60 a day on spot, which will trip the $6 daily budget alert.
 
+#### Speed push with a spend cap (2026-12-01 08:40 UTC)
+
+Goal from the owner: reach a full public launch as fast as possible, but keep 50–60% of the credits. AWS showed $130.55 remaining on 2026-12-01, so the push may spend at most about $55 (expected).
+
+- **One on-demand c7a.xlarge worker** was added (us-east-1a). It is the only one that fits the 8-vCPU on-demand limit next to the core. The spot loop now counts spot workers only.
+- **On-demand limit request, 8 → 24 vCPUs** (status `CASE_OPENED`, like the spot one). A second script watches the limit. If it rises, the script adds on-demand workers, but only as many as keep the expected total under $55 (with about 150k jobs left, that is 3 more). It then pulls every worker's hard stop in to the projected finish plus 15% and an hour.
+- **Guards on every worker, enforced by the box itself** (they keep working after the operator's AWS sign-in expires): a systemd timer shuts the worker down after 60 minutes without a finished job, and another shuts it down at a hard deadline (2026-12-06 02:00 UTC for now). Workers terminate on shutdown, so their cost stops completely.
+
+With 2 spot + 1 on-demand workers, the first pass should take about 4 days for about $43. The queue already takes popular tools first, so the ~20k notable tools (10+ stars or 100+ weekly downloads) are done within about 12 hours.
+
 ### N33 (Low, open): a worker takes jobs before its egress proxy is up
 
 ```
