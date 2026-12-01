@@ -43,7 +43,7 @@ func githubIdentity(ctx context.Context, s *Service, p *Provider, token string) 
 	if u.ID == 0 {
 		return Identity{}, errors.New("github: no user id")
 	}
-	id := Identity{IdP: "github", Subject: strconv.FormatInt(u.ID, 10), Name: u.Name}
+	id := Identity{IDP: "github", Subject: strconv.FormatInt(u.ID, 10), Name: u.Name}
 	if id.Name == "" {
 		id.Name = u.Login
 	}
@@ -93,7 +93,7 @@ func googleIdentity(ctx context.Context, s *Service, p *Provider, token string) 
 	if u.Sub == "" {
 		return Identity{}, errors.New("google: no subject")
 	}
-	id := Identity{IdP: "google", Subject: u.Sub, Name: u.Name}
+	id := Identity{IDP: "google", Subject: u.Sub, Name: u.Name}
 	if u.EmailVerified {
 		id.Email = u.Email
 	}

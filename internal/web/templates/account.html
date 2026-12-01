@@ -4,7 +4,7 @@
   {{with .Account}}
   <dl class="kv">
     <dt>Name</dt><dd>{{.Name}}</dd>
-    <dt>Signed in with</dt><dd>{{if eq .IdP "github"}}GitHub{{else if eq .IdP "google"}}Google{{else}}{{.IdP}}{{end}}</dd>
+    <dt>Signed in with</dt><dd>{{if eq .IDP "github"}}GitHub{{else if eq .IDP "google"}}Google{{else}}{{.IDP}}{{end}}</dd>
     <dt>Email</dt><dd>{{if .Email}}{{.Email}}{{else}}<span class="muted">none shared, or not verified</span>{{end}}</dd>
   </dl>
   {{end}}

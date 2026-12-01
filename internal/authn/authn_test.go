@@ -33,11 +33,11 @@ func newMemStore() *memStore {
 func (m *memStore) UpsertAccount(_ context.Context, id Identity) (Account, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := id.IdP + "/" + id.Subject
+	k := id.IDP + "/" + id.Subject
 	a, ok := m.accounts[k]
 	if !ok {
 		m.nextID++
-		a = Account{ID: m.nextID, IdP: id.IdP}
+		a = Account{ID: m.nextID, IDP: id.IDP}
 	}
 	a.Email, a.Name = id.Email, id.Name
 	m.accounts[k] = a
@@ -176,7 +176,7 @@ func TestGitHubSignInAndOut(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/account", nil)
 	r.AddCookie(c)
 	a, ok := s.Current(r)
-	if !ok || a.IdP != "github" || a.Email != "octo@example.com" || a.Name != "octo" {
+	if !ok || a.IDP != "github" || a.Email != "octo@example.com" || a.Name != "octo" {
 		t.Errorf("current account: %+v, %v", a, ok)
 	}
 	s.SignOut(httptest.NewRecorder(), r)

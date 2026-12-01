@@ -29,7 +29,7 @@ const (
 
 // Identity is who a provider says signed in.
 type Identity struct {
-	IdP     string // "github" or "google"
+	IDP     string // "github" or "google"
 	Subject string // the provider's stable user ID
 	Email   string // set only when the provider marks it verified
 	Name    string
@@ -38,7 +38,7 @@ type Identity struct {
 // Account is a signed-in person.
 type Account struct {
 	ID    int64
-	IdP   string
+	IDP   string
 	Email string
 	Name  string
 }
