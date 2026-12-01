@@ -862,3 +862,21 @@ Fix (`1c5088f`):
 - Repeated searches are served from a bounded 5-minute in-memory cache.
 
 A narrower search table would make the first, uncached ranking faster too; that's left for later.
+
+### N36 follow-up: the first hour with 4 smoke slots (19:06–20:06 UTC, 2026-12-01)
+
+- 19,019 servers were fully checked in the hour (before: about 3,300 an hour). 19,023 smoke, 12,380 security, 19,019 render and 19,020 enrich jobs finished.
+- Smoke results that hour:
+
+| Result | Count |
+|---|---|
+| skipped (no installable package; finishes at once) | 13,789 |
+| works | 2,356 |
+| broken | 1,988 |
+| auth_required | 492 |
+| needs_credentials | 265 |
+| install_failed | 128 |
+
+- Failure rate: 46% of real starts were broken, the same share as across the catalogue before the change. No job died, and only one security job retried, so the higher load isn't causing timeouts.
+- Load was 7.7–10.5 on 4 vCPUs.
+- Totals: 72,596 of 185,930 servers checked (39%), with 104,925 smoke and 8,229 security jobs queued. That's about 6 hours more at this mix, or up to about 20 hours if the rest are mostly real installs.
