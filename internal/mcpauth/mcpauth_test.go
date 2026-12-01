@@ -37,3 +37,18 @@ func TestPKCE(t *testing.T) {
 		t.Error("a wrong or malformed verifier matched")
 	}
 }
+
+func TestCSPSource(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://claude.ai/api/mcp/auth_callback": "https://claude.ai",
+		"http://127.0.0.1:33418/callback":         "http://127.0.0.1:33418",
+		"http://[::1]:9000/cb":                    "http://[::1]:9000",
+		"cursor://anysphere.cursor-mcp/oauth":     "cursor:",
+		"https://bad;host/cb":                     "",
+		"::not a url":                             "",
+	} {
+		if got := cspSource(in); got != want {
+			t.Errorf("cspSource(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

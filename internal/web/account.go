@@ -120,6 +120,9 @@ func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderConsent(w http.ResponseWriter, r *http.Request, c mcpauth.Consent) {
 	d := s.base("Connect an app", "")
 	d.OAuth = &c
+	if c.RedirectOrigin != "" {
+		w.Header().Set("Content-Security-Policy", cspHeader("'self' "+c.RedirectOrigin))
+	}
 	if c.Error != "" {
 		d.Status = http.StatusBadRequest
 	}

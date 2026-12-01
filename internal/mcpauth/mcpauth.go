@@ -54,6 +54,10 @@ type Consent struct {
 	ClientName, GatewayName, WorkspaceName, AccountName string
 	Params                                              map[string]string
 	Error                                               string
+	// RedirectOrigin is the CSP source for the client's redirect URI. The
+	// page's form-action must allow it, because browsers block a redirect
+	// after a form submission to any origin form-action doesn't list.
+	RedirectOrigin string
 }
 
 // Server serves the discovery documents and the OAuth endpoints.
@@ -161,6 +165,29 @@ func (s *Server) prMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 var customScheme = regexp.MustCompile(`^[a-z][a-z0-9+.-]{1,40}$`)
+
+var cspHost = regexp.MustCompile(`^([A-Za-z0-9.-]+|\[::1\])(:[0-9]{1,5})?$`)
+
+// cspSource turns a registered redirect URI into a CSP source: its origin
+// for http(s), or "scheme:" for an app's own scheme. Anything unusual gives
+// "", which keeps form-action at 'self'.
+func cspSource(redirect string) string {
+	u, err := url.Parse(redirect)
+	if err != nil {
+		return ""
+	}
+	switch u.Scheme {
+	case "https", "http":
+		if cspHost.MatchString(u.Host) {
+			return u.Scheme + "://" + u.Host
+		}
+		return ""
+	}
+	if customScheme.MatchString(u.Scheme) {
+		return u.Scheme + ":"
+	}
+	return ""
+}
 
 // validRedirect accepts https URLs, http on loopback (CLI and desktop
 // clients), and a native app's own scheme. It refuses schemes that run code
@@ -380,7 +407,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/signin?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 	default:
 		s.Render(w, r, Consent{ClientName: a.clientName, GatewayName: a.gatewayName, WorkspaceName: a.workspace,
-			AccountName: a.account.Name, Params: a.consentParams})
+			AccountName: a.account.Name, Params: a.consentParams, RedirectOrigin: cspSource(a.redirectURI)})
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/config"
+	"github.com/mcpkg/mcpkg/internal/mcpauth"
 )
 
 // noSessions is an authn.Store with nobody signed in.
@@ -109,5 +110,22 @@ func TestConsolePages(t *testing.T) {
 	}
 	if rec := get("/static/console.js"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "innerHTML") {
 		t.Errorf("console.js: %d (and it must never use innerHTML)", rec.Code)
+	}
+}
+
+func TestConsentWidensFormAction(t *testing.T) {
+	s, err := New(config.Config{SiteName: "mcpkg", SiteURL: "https://mcpkg.test"}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Security-Policy", cspHeader("'self'"))
+	s.renderConsent(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize", nil),
+		mcpauth.Consent{ClientName: "Claude", GatewayName: "Eng", WorkspaceName: "Acme", RedirectOrigin: "https://claude.ai"})
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' https://claude.ai") || !strings.Contains(csp, "script-src 'self'") {
+		t.Errorf("consent CSP: %q", csp)
+	}
+	if !strings.Contains(rec.Body.String(), `action="/oauth/authorize"`) {
+		t.Error("consent form missing")
 	}
 }
