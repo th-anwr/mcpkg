@@ -406,10 +406,11 @@ func (g *Gateway) mark(c caller, invID int64, state string) {
 func (g *Gateway) finish(c caller, invID int64, state, class string, reqBytes, respBytes int, start time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	est := (reqBytes + respBytes) / 4 // payload size, not a model bill (R15)
 	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE invocations SET state = $1, error_class = $2, request_bytes = $3, response_bytes = $4,
-				est_tokens = ($3 + $4) / 4, duration_ms = $5, finished_at = now() WHERE workspace_id = $6 AND id = $7`,
-			state, class, reqBytes, respBytes, int(g.Now().Sub(start)/time.Millisecond), c.workspaceID, invID)
+				est_tokens = $5, duration_ms = $6, finished_at = now() WHERE workspace_id = $7 AND id = $8`,
+			state, class, reqBytes, respBytes, est, int(g.Now().Sub(start)/time.Millisecond), c.workspaceID, invID)
 		return err
 	})
 	if err != nil {
