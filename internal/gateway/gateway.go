@@ -34,6 +34,7 @@ import (
 	"github.com/mcpkg/mcpkg/internal/mcpauth"
 	"github.com/mcpkg/mcpkg/internal/plan"
 	"github.com/mcpkg/mcpkg/internal/policy"
+	"github.com/mcpkg/mcpkg/internal/ratelimit"
 )
 
 const (
@@ -54,6 +55,7 @@ type Gateway struct {
 
 	mu    sync.Mutex
 	tools map[toolsKey]toolsEntry
+	limit *ratelimit.Limiter // per workspace (D02)
 }
 
 type toolsKey struct{ connection, version int64 }
@@ -82,7 +84,8 @@ type connection struct {
 
 // New returns a Gateway. http must be an egress-guarded client.
 func New(db *sql.DB, key *custody.ServerKey, http *http.Client, log *slog.Logger) *Gateway {
-	return &Gateway{DB: db, Custody: key, HTTP: http, Log: log, Now: time.Now, Version: "1", tools: map[toolsKey]toolsEntry{}}
+	return &Gateway{DB: db, Custody: key, HTTP: http, Log: log, Now: time.Now, Version: "1", tools: map[toolsKey]toolsEntry{},
+		limit: ratelimit.New(10, 40)}
 }
 
 // Handler authenticates, then hands the request to a stateless MCP server
@@ -107,6 +110,10 @@ func (g *Gateway) Handler() http.Handler {
 				w.Header().Set("WWW-Authenticate", challenge)
 			}
 			http.Error(w, msg, code)
+			return
+		}
+		if ok, wait := g.limit.Allow("ws:" + strconv.FormatInt(c.workspaceID, 10)); !ok {
+			ratelimit.RetryAfter(w, wait, "too many requests for this workspace; slow down")
 			return
 		}
 		mcpHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))

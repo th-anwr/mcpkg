@@ -224,4 +224,22 @@ func TestMCPOAuthFlow(t *testing.T) {
 	if err := connect(access2); err == nil {
 		t.Error("the token chain should be revoked after refresh-token reuse")
 	}
+
+	// 7. Connected apps: a fresh approval is listed and can be revoked.
+	exchange.Set("code", decide("approve").Query().Get("code"))
+	c, tok3 := tokenReq(exchange)
+	access3, _ := tok3["access_token"].(string)
+	if c != http.StatusOK || access3 == "" {
+		t.Fatalf("second approval: %d %v", c, tok3)
+	}
+	apps, _ := h.call(bob, http.MethodGet, base+"/apps", "").body["apps"].([]any)
+	if len(apps) != 1 || apps[0].(map[string]any)["client_name"] != "Test App" {
+		t.Fatalf("connected apps: %v", apps)
+	}
+	appID := int64(apps[0].(map[string]any)["id"].(float64))
+	h.expect("carol can't revoke", h.call(carol, http.MethodDelete, fmt.Sprintf("%s/apps/%d", base, appID), ""), http.StatusNotFound)
+	h.expect("bob revokes the app", h.call(bob, http.MethodDelete, fmt.Sprintf("%s/apps/%d", base, appID), ""), http.StatusNoContent)
+	if err := connect(access3); err == nil {
+		t.Error("a revoked app still reached the gateway")
+	}
 }

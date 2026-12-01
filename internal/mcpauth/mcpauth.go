@@ -33,6 +33,7 @@ import (
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/console"
 	"github.com/mcpkg/mcpkg/internal/plan"
+	"github.com/mcpkg/mcpkg/internal/ratelimit"
 )
 
 const (
@@ -63,6 +64,10 @@ type Server struct {
 	Log     *slog.Logger
 	Now     func() time.Time
 	Render  func(w http.ResponseWriter, r *http.Request, c Consent)
+
+	// Per client IP: registrations are cheap to abuse, so they get the
+	// tightest limit.
+	regLimit, tokenLimit, authLimit *ratelimit.Limiter
 }
 
 // New returns a Server, or nil without a database or sign-in.
@@ -70,19 +75,31 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger, rend
 	if db == nil || auth == nil {
 		return nil
 	}
-	return &Server{DB: db, Auth: auth, SiteURL: strings.TrimRight(siteURL, "/"), Log: log, Now: time.Now, Render: render}
+	return &Server{DB: db, Auth: auth, SiteURL: strings.TrimRight(siteURL, "/"), Log: log, Now: time.Now, Render: render,
+		regLimit: ratelimit.New(20/3600.0, 20), tokenLimit: ratelimit.New(1, 60), authLimit: ratelimit.New(1, 60)}
 }
 
 // Routes registers the endpoints.
 func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.cors(s.asMetadata))
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp/{gateway}", s.cors(s.prMetadata))
-	mux.HandleFunc("POST /oauth/register", s.cors(s.register))
-	mux.HandleFunc("POST /oauth/token", s.cors(s.token))
-	mux.HandleFunc("GET /oauth/authorize", s.authorize)
-	mux.HandleFunc("POST /oauth/authorize", s.approve)
+	mux.HandleFunc("POST /oauth/register", s.cors(limited(s.regLimit, s.register)))
+	mux.HandleFunc("POST /oauth/token", s.cors(limited(s.tokenLimit, s.token)))
+	mux.HandleFunc("GET /oauth/authorize", limited(s.authLimit, s.authorize))
+	mux.HandleFunc("POST /oauth/authorize", limited(s.authLimit, s.approve))
 	for _, p := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp/{gateway}", "/oauth/register", "/oauth/token"} {
 		mux.HandleFunc("OPTIONS "+p, s.cors(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	}
+}
+
+// limited applies a per-client-IP limit.
+func limited(l *ratelimit.Limiter, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if ok, wait := l.Allow(ratelimit.ClientIP(r)); !ok {
+			ratelimit.RetryAfter(w, wait, "too many requests; try again shortly")
+			return
+		}
+		h(w, r)
 	}
 }
 

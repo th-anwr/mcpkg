@@ -33,6 +33,8 @@ func (a *API) callRoutes() {
 	a.mux.HandleFunc("GET "+ws+"/tokens", a.member(a.listTokens))
 	a.mux.HandleFunc("DELETE "+ws+"/tokens/{token}", a.member(a.revokeToken))
 	a.mux.HandleFunc("GET "+ws+"/usage", a.member(a.usage))
+	a.mux.HandleFunc("GET "+ws+"/apps", a.member(a.listApps))
+	a.mux.HandleFunc("DELETE "+ws+"/apps/{app}", a.member(a.revokeApp))
 }
 
 var headerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
@@ -389,4 +391,66 @@ func DecideGateway(ctx context.Context, tx *sql.Tx, workspaceID, principalID, ga
 	}
 	gw := policy.Gateway{ID: gatewayID, Personal: kind == "personal", OwnerID: owner.Int64}
 	return policy.EnterGateway(p, gw, grants, now), nil
+}
+
+// listApps shows the MCP clients holding OAuth access (ADR-0005), one row per
+// refresh chain. oauth_tokens is read with the app's own role and an explicit
+// workspace filter; member() has already checked the caller's membership.
+// Members see their own apps; everyone else sees all of them.
+func (a *API) listApps(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
+	type app struct {
+		ID          int64     `json:"id"`
+		ClientName  string    `json:"client_name"`
+		GatewayID   int64     `json:"gateway_id"`
+		PrincipalID int64     `json:"principal_id"`
+		ConnectedAt time.Time `json:"connected_at"`
+		LastRefresh time.Time `json:"last_refresh"`
+	}
+	out := []app{}
+	rows, err := a.DB.QueryContext(r.Context(), `SELECT COALESCE(t.family_id, t.id), c.client_name, t.gateway_id, t.principal_id, min(t.created_at), max(t.created_at)
+		FROM oauth_tokens t JOIN oauth_clients c ON c.client_id = t.client_id
+		WHERE t.workspace_id = $1 AND ($2 OR t.principal_id = $3)
+		GROUP BY 1, 2, 3, 4
+		HAVING bool_or(t.revoked_at IS NULL AND t.rotated_at IS NULL AND t.refresh_expires_at > now())
+		ORDER BY 6 DESC`, m.WorkspaceID, m.Role != "member", m.PrincipalID)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var x app
+		if err := rows.Scan(&x.ID, &x.ClientName, &x.GatewayID, &x.PrincipalID, &x.ConnectedAt, &x.LastRefresh); err != nil {
+			a.fail(w, err)
+			return
+		}
+		out = append(out, x)
+	}
+	if err := rows.Err(); err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
+}
+
+// revokeApp ends an app's OAuth access: every token in its refresh chain.
+// Owners and admins may revoke anyone's app.
+func (a *API) revokeApp(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
+	id, ok := pathID(r, "app")
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no such app")
+		return
+	}
+	res, err := a.DB.ExecContext(r.Context(), `UPDATE oauth_tokens SET revoked_at = now()
+		WHERE workspace_id = $1 AND COALESCE(family_id, id) = $2 AND revoked_at IS NULL AND ($3 OR principal_id = $4)`,
+		m.WorkspaceID, id, isManager(m), m.PrincipalID)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, http.StatusNotFound, "no such app, or it's already revoked")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

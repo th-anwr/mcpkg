@@ -116,8 +116,8 @@
 
   async function renderWorkspace(id) {
     const base = '/workspaces/' + encodeURIComponent(id);
-    const [ws, access, tokens, usage] = await Promise.all([
-      api('GET', base), api('GET', base + '/access'), api('GET', base + '/tokens'), api('GET', base + '/usage?days=7'),
+    const [ws, access, tokens, usage, apps] = await Promise.all([
+      api('GET', base), api('GET', base + '/access'), api('GET', base + '/tokens'), api('GET', base + '/usage?days=7'), api('GET', base + '/apps'),
     ]);
     const manager = ws.role === 'owner' || ws.role === 'admin';
     const memberName = Object.fromEntries(ws.members.map((m) => [m.id, m.name || m.email || ('#' + m.id)]));
@@ -251,6 +251,12 @@
       table(['Name', 'Gateway', 'Member', 'Expires', 'Last used', ''], tokens.tokens.map((t) => [
         t.name, gwName[t.gateway_id] || '#' + t.gateway_id, memberName[t.principal_id] || '#' + t.principal_id, fmtDate(t.expires_at), fmtDate(t.last_used_at),
         t.revoked ? 'revoked' : h('button', { class: 'link', onclick: () => run(() => api('DELETE', base + '/tokens/' + t.id), 'Token revoked.') }, 'Revoke'),
+      ])),
+      h('h2', {}, 'Connected apps'),
+      h('p', { class: 'muted' }, 'Apps such as claude.ai that you allowed with OAuth. Revoking one ends its access at once.'),
+      table(['App', 'Gateway', 'Member', 'Connected', 'Last refresh', ''], apps.apps.map((a) => [
+        a.client_name, gwName[a.gateway_id] || '#' + a.gateway_id, memberName[a.principal_id] || '#' + a.principal_id, fmtDate(a.connected_at), fmtDate(a.last_refresh),
+        h('button', { class: 'link', onclick: () => run(() => api('DELETE', base + '/apps/' + a.id), 'App access revoked.') }, 'Revoke'),
       ])),
       h('h2', {}, 'Usage, last 7 days'),
       h('p', { class: 'muted' }, 'Calls through the gateway. Estimated tokens measure MCP payload size, not a model bill.'),
