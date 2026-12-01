@@ -691,6 +691,8 @@ Worker disks were at 18% and 19% of 38 GB. N26 and N28 still need checking as th
 
 Both workers landed in us-east-1a, so a single spot event can reclaim both (N23). The retry script now runs in keep-two mode for the length of the AWS sign-in (until about 19:10 UTC) and replaces and deploys any worker that spot takes back.
 
+At 08:14 UTC the user approved two more spot workers once AWS raises the limit to 16 vCPUs, so the script now aims for four. A third launch is still refused (`MaxSpotInstanceCountExceeded`), so it retries every 10 minutes until about 19:14 UTC. Four workers cost about $9.60 a day on spot, which will trip the $6 daily budget alert.
+
 ### N33 (Low, open): a worker takes jobs before its egress proxy is up
 
 ```
