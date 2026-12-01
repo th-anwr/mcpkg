@@ -1,0 +1,626 @@
+// Package mcpauth is the OAuth 2.1 authorization server for MCP clients
+// (ADR-0005). It follows the MCP authorization spec:
+//   - protected-resource metadata (RFC 9728) for each gateway;
+//   - authorization-server metadata (RFC 8414);
+//   - dynamic client registration (RFC 7591) for public clients;
+//   - the authorization-code flow with PKCE S256;
+//   - resource indicators (RFC 8707), which bind every code and token to one
+//     gateway.
+//
+// People approve a client with their website session (ADR-0003). Only hashes
+// of codes and tokens are stored.
+package mcpauth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/lib/pq"
+
+	"github.com/mcpkg/mcpkg/internal/authn"
+	"github.com/mcpkg/mcpkg/internal/console"
+	"github.com/mcpkg/mcpkg/internal/plan"
+)
+
+const (
+	AccessPrefix  = "mcpkg_oat_"
+	refreshPrefix = "mcpkg_ort_"
+	accessTTL     = time.Hour
+	refreshTTL    = 30 * 24 * time.Hour
+	codeTTL       = 10 * time.Minute
+	scope         = "mcp"
+)
+
+// ErrInvalidToken means an access token is unknown, expired or revoked.
+var ErrInvalidToken = errors.New("mcpauth: invalid token")
+
+// Consent is what the approval page shows. Error, when set, replaces the
+// approval form.
+type Consent struct {
+	ClientName, GatewayName, WorkspaceName, AccountName string
+	Params                                              map[string]string
+	Error                                               string
+}
+
+// Server serves the discovery documents and the OAuth endpoints.
+type Server struct {
+	DB      *sql.DB
+	Auth    *authn.Service
+	SiteURL string
+	Log     *slog.Logger
+	Now     func() time.Time
+	Render  func(w http.ResponseWriter, r *http.Request, c Consent)
+}
+
+// New returns a Server, or nil without a database or sign-in.
+func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger, render func(http.ResponseWriter, *http.Request, Consent)) *Server {
+	if db == nil || auth == nil {
+		return nil
+	}
+	return &Server{DB: db, Auth: auth, SiteURL: strings.TrimRight(siteURL, "/"), Log: log, Now: time.Now, Render: render}
+}
+
+// Routes registers the endpoints.
+func (s *Server) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.cors(s.asMetadata))
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp/{gateway}", s.cors(s.prMetadata))
+	mux.HandleFunc("POST /oauth/register", s.cors(s.register))
+	mux.HandleFunc("POST /oauth/token", s.cors(s.token))
+	mux.HandleFunc("GET /oauth/authorize", s.authorize)
+	mux.HandleFunc("POST /oauth/authorize", s.approve)
+	for _, p := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp/{gateway}", "/oauth/register", "/oauth/token"} {
+		mux.HandleFunc("OPTIONS "+p, s.cors(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	}
+}
+
+// ResourceURL is a gateway's MCP URL, which is also its OAuth resource.
+func ResourceURL(siteURL, publicID string) string {
+	return strings.TrimRight(siteURL, "/") + "/mcp/" + publicID
+}
+
+// MetadataURL is where a gateway's protected-resource metadata lives.
+func MetadataURL(siteURL, publicID string) string {
+	return strings.TrimRight(siteURL, "/") + "/.well-known/oauth-protected-resource/mcp/" + publicID
+}
+
+// cors lets browser-based MCP clients use the public endpoints. None of
+// them reads cookies.
+func (s *Server) cors(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		hd := w.Header()
+		hd.Set("Access-Control-Allow-Origin", "*")
+		hd.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		hd.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, MCP-Protocol-Version")
+		h(w, r)
+	}
+}
+
+func (s *Server) asMetadata(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"issuer":                                s.SiteURL,
+		"authorization_endpoint":                s.SiteURL + "/oauth/authorize",
+		"token_endpoint":                        s.SiteURL + "/oauth/token",
+		"registration_endpoint":                 s.SiteURL + "/oauth/register",
+		"response_types_supported":              []string{"code"},
+		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"code_challenge_methods_supported":      []string{"S256"},
+		"token_endpoint_auth_methods_supported": []string{"none"},
+		"scopes_supported":                      []string{scope},
+		"service_documentation":                 s.SiteURL + "/agents",
+	})
+}
+
+func (s *Server) prMetadata(w http.ResponseWriter, r *http.Request) {
+	pub := r.PathValue("gateway")
+	var exists bool
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT EXISTS (SELECT 1 FROM gateways WHERE public_id = $1)`, pub).Scan(&exists); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resource":                 ResourceURL(s.SiteURL, pub),
+		"authorization_servers":    []string{s.SiteURL},
+		"scopes_supported":         []string{scope},
+		"bearer_methods_supported": []string{"header"},
+		"resource_name":            "mcpkg gateway",
+	})
+}
+
+var customScheme = regexp.MustCompile(`^[a-z][a-z0-9+.-]{1,40}$`)
+
+// validRedirect accepts https URLs, http on loopback (CLI and desktop
+// clients), and a native app's own scheme. It refuses schemes that run code
+// or read local data.
+func validRedirect(u string) bool {
+	p, err := url.Parse(u)
+	if err != nil || len(u) > 512 || p.Fragment != "" || p.User != nil {
+		return false
+	}
+	switch p.Scheme {
+	case "https":
+		return p.Host != ""
+	case "http":
+		h := p.Hostname()
+		return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	case "", "javascript", "data", "file", "vbscript", "about", "blob", "ftp", "ws", "wss", "chrome", "chrome-extension":
+		return false
+	}
+	return customScheme.MatchString(p.Scheme)
+}
+
+// register: POST /oauth/register (RFC 7591). Public clients only.
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RedirectURIs            []string `json:"redirect_uris"`
+		ClientName              string   `json:"client_name"`
+		TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+		GrantTypes              []string `json:"grant_types"`
+		ResponseTypes           []string `json:"response_types"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
+		regErr(w, "invalid_client_metadata", "body must be JSON client metadata")
+		return
+	}
+	if len(in.RedirectURIs) == 0 || len(in.RedirectURIs) > 5 {
+		regErr(w, "invalid_redirect_uri", "give 1 to 5 redirect_uris")
+		return
+	}
+	for _, u := range in.RedirectURIs {
+		if !validRedirect(u) {
+			regErr(w, "invalid_redirect_uri", "redirect_uris must be https, http on localhost, or an app's own scheme")
+			return
+		}
+	}
+	if m := in.TokenEndpointAuthMethod; m != "" && m != "none" {
+		regErr(w, "invalid_client_metadata", "only public clients (token_endpoint_auth_method none) are supported")
+		return
+	}
+	for _, g := range in.GrantTypes {
+		if g != "authorization_code" && g != "refresh_token" {
+			regErr(w, "invalid_client_metadata", "grant_types may be authorization_code and refresh_token")
+			return
+		}
+	}
+	for _, t := range in.ResponseTypes {
+		if t != "code" {
+			regErr(w, "invalid_client_metadata", "response_types may only be code")
+			return
+		}
+	}
+	name := strings.TrimSpace(in.ClientName)
+	if name == "" {
+		name = "MCP client"
+	}
+	if len(name) > 100 {
+		name = name[:100]
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	id := "mcpc_" + hex.EncodeToString(b)
+	now := s.Now()
+	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_clients (client_id, client_name, redirect_uris) VALUES ($1, $2, $3)`,
+		id, strings.ToValidUTF8(name, ""), pq.Array(in.RedirectURIs)); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"client_id": id, "client_id_issued_at": now.Unix(), "client_name": name, "redirect_uris": in.RedirectURIs,
+		"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
+	})
+}
+
+// authRequest is a validated authorization request.
+type authRequest struct {
+	params                    url.Values
+	clientID, clientName      string
+	redirectURI, state        string
+	challenge                 string
+	workspaceID, gatewayID    int64
+	principalID               int64
+	gatewayName, workspace    string
+	page                      string // error shown on our own page (never redirected)
+	errCode, errDesc          string // error returned to the client's redirect_uri
+	needSignIn                bool
+	account                   authn.Account
+	consentParams             map[string]string
+	gatewayPlan               plan.Workspace
+	gatewayPublicID, resource string
+}
+
+// check validates an authorization request, for both showing the consent
+// page and approving it. Client and redirect URI problems are shown on our
+// own page, never redirected (RFC 6749 4.1.2.1).
+func (s *Server) check(r *http.Request, q url.Values) authRequest {
+	ctx := r.Context()
+	a := authRequest{params: q, clientID: q.Get("client_id"), redirectURI: q.Get("redirect_uri"), state: q.Get("state"),
+		challenge: q.Get("code_challenge"), resource: q.Get("resource")}
+	var redirects []string
+	err := s.DB.QueryRowContext(ctx, `SELECT client_name, redirect_uris FROM oauth_clients WHERE client_id = $1`, a.clientID).
+		Scan(&a.clientName, pq.Array(&redirects))
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			s.logErr("client lookup", err)
+		}
+		a.page = "This app isn't registered with mcpkg. Ask it to connect again."
+		return a
+	}
+	registered := false
+	for _, u := range redirects {
+		registered = registered || u == a.redirectURI
+	}
+	if !registered {
+		a.page = "This app's return address doesn't match how it registered, so mcpkg won't send you back to it."
+		return a
+	}
+	switch {
+	case q.Get("response_type") != "code":
+		a.errCode, a.errDesc = "unsupported_response_type", "only response_type=code is supported"
+		return a
+	case q.Get("code_challenge_method") != "S256" || !validVerifierLike(a.challenge):
+		a.errCode, a.errDesc = "invalid_request", "PKCE with code_challenge_method=S256 is required"
+		return a
+	}
+	pub, ok := strings.CutPrefix(a.resource, s.SiteURL+"/mcp/")
+	if !ok || pub == "" || strings.Contains(pub, "/") {
+		a.errCode, a.errDesc = "invalid_target", "resource must be an mcpkg gateway URL"
+		return a
+	}
+	var paidUntil sql.NullTime
+	err = s.DB.QueryRowContext(ctx, `SELECT gw.id, gw.workspace_id, gw.name, w.name, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
+		FROM gateways gw JOIN workspaces w ON w.id = gw.workspace_id WHERE gw.public_id = $1`, pub).
+		Scan(&a.gatewayID, &a.workspaceID, &a.gatewayName, &a.workspace, &a.gatewayPlan.TrialEndsAt, &a.gatewayPlan.PaidBlocks, &paidUntil)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			s.logErr("gateway lookup", err)
+		}
+		a.errCode, a.errDesc = "invalid_target", "no such gateway"
+		return a
+	}
+	a.gatewayPlan.PaidUntil, a.gatewayPublicID = paidUntil.Time, pub
+	acct, signedIn := s.Auth.Current(r)
+	if !signedIn {
+		a.needSignIn = true
+		return a
+	}
+	a.account = acct
+	var status string
+	err = s.DB.QueryRowContext(ctx, `SELECT id, status FROM principals WHERE workspace_id = $1 AND account_id = $2 AND kind = 'member'`,
+		a.workspaceID, acct.ID).Scan(&a.principalID, &status)
+	if err != nil || status != "active" {
+		a.page = "You're not a member of the workspace that owns this gateway."
+		return a
+	}
+	if !a.gatewayPlan.GatewayAllowed(s.Now()) {
+		a.page = "This workspace's free month is over, so its gateways can't be used until it has a paid plan."
+		return a
+	}
+	var allowed bool
+	var reason string
+	err = console.InWorkspace(ctx, s.DB, a.workspaceID, func(tx *sql.Tx) error {
+		d, err := console.DecideGateway(ctx, tx, a.workspaceID, a.principalID, a.gatewayID, s.Now())
+		allowed, reason = d.Allowed, d.Reason
+		return err
+	})
+	if err != nil {
+		s.logErr("gateway access", err)
+		a.page = "Something went wrong. Please try again."
+		return a
+	}
+	if !allowed {
+		a.page = "You don't have access to this gateway (" + reason + "). Ask a workspace owner or admin."
+		return a
+	}
+	a.consentParams = map[string]string{}
+	for _, k := range []string{"response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope"} {
+		if v := q.Get(k); v != "" {
+			a.consentParams[k] = v
+		}
+	}
+	return a
+}
+
+func (s *Server) back(w http.ResponseWriter, r *http.Request, a authRequest, params url.Values) {
+	u, _ := url.Parse(a.redirectURI)
+	q := u.Query()
+	for k, v := range params {
+		q[k] = v
+	}
+	if a.state != "" {
+		q.Set("state", a.state)
+	}
+	q.Set("iss", s.SiteURL)
+	u.RawQuery = q.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+// authorize: GET /oauth/authorize shows the consent page.
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	a := s.check(r, r.URL.Query())
+	switch {
+	case a.page != "":
+		s.Render(w, r, Consent{Error: a.page})
+	case a.errCode != "":
+		s.back(w, r, a, url.Values{"error": {a.errCode}, "error_description": {a.errDesc}})
+	case a.needSignIn:
+		http.Redirect(w, r, "/signin?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+	default:
+		s.Render(w, r, Consent{ClientName: a.clientName, GatewayName: a.gatewayName, WorkspaceName: a.workspace,
+			AccountName: a.account.Name, Params: a.consentParams})
+	}
+}
+
+// approve: POST /oauth/authorize. Everything is checked again; the form only
+// carries the request.
+func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !sameOrigin(r) {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	a := s.check(r, r.PostForm)
+	switch {
+	case a.page != "":
+		s.Render(w, r, Consent{Error: a.page})
+		return
+	case a.errCode != "":
+		s.back(w, r, a, url.Values{"error": {a.errCode}, "error_description": {a.errDesc}})
+		return
+	case a.needSignIn:
+		s.Render(w, r, Consent{Error: "Your session ended. Start connecting again from the app."})
+		return
+	case r.PostForm.Get("decision") != "approve":
+		s.back(w, r, a, url.Values{"error": {"access_denied"}, "error_description": {"the user declined"}})
+		return
+	}
+	code := randomToken()
+	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, workspace_id, gateway_id, principal_id, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, hashOf(code), a.clientID, a.redirectURI, a.challenge, a.workspaceID, a.gatewayID, a.principalID,
+		s.Now().Add(codeTTL)); err != nil {
+		s.logErr("store code", err)
+		s.Render(w, r, Consent{Error: "Something went wrong. Please try again."})
+		return
+	}
+	s.back(w, r, a, url.Values{"code": {code}})
+}
+
+// token: POST /oauth/token.
+func (s *Server) token(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		tokenErr(w, "invalid_request", "form body required")
+		return
+	}
+	switch r.PostForm.Get("grant_type") {
+	case "authorization_code":
+		s.exchangeCode(w, r)
+	case "refresh_token":
+		s.refresh(w, r)
+	default:
+		tokenErr(w, "unsupported_grant_type", "use authorization_code or refresh_token")
+	}
+}
+
+func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
+	f := r.PostForm
+	ctx := r.Context()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	var clientID, redirect, challenge, pub string
+	var ws, gw, principal int64
+	var expires time.Time
+	err = tx.QueryRowContext(ctx, `DELETE FROM oauth_codes c USING gateways g
+		WHERE c.code_hash = $1 AND g.workspace_id = c.workspace_id AND g.id = c.gateway_id
+		RETURNING c.client_id, c.redirect_uri, c.code_challenge, c.workspace_id, c.gateway_id, c.principal_id, c.expires_at, g.public_id`,
+		hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &ws, &gw, &principal, &expires, &pub)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		tokenErr(w, "invalid_grant", "unknown, expired or already used code")
+		return
+	case err != nil:
+		s.fail(w, err)
+		return
+	case clientID != f.Get("client_id") || redirect != f.Get("redirect_uri") || !s.Now().Before(expires):
+		tokenErr(w, "invalid_grant", "the code doesn't match this client, redirect_uri or time")
+		return
+	case !pkceOK(f.Get("code_verifier"), challenge):
+		tokenErr(w, "invalid_grant", "code_verifier doesn't match the code_challenge")
+		return
+	case f.Get("resource") != "" && f.Get("resource") != ResourceURL(s.SiteURL, pub):
+		tokenErr(w, "invalid_target", "resource doesn't match the authorized gateway")
+		return
+	}
+	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// refresh rotates a refresh token. Presenting a refresh token that was
+// already used revokes its whole chain, because only a thief would do that.
+func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
+	f := r.PostForm
+	ctx := r.Context()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	var id, family, ws, gw, principal int64
+	var clientID string
+	var expires time.Time
+	var rotated, revoked bool
+	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(family_id, id), client_id, workspace_id, gateway_id, principal_id, refresh_expires_at,
+			rotated_at IS NOT NULL, revoked_at IS NOT NULL
+		FROM oauth_tokens WHERE refresh_hash = $1 FOR UPDATE`, hashOf(f.Get("refresh_token"))).
+		Scan(&id, &family, &clientID, &ws, &gw, &principal, &expires, &rotated, &revoked)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		tokenErr(w, "invalid_grant", "unknown refresh token")
+		return
+	case err != nil:
+		s.fail(w, err)
+		return
+	case rotated || revoked:
+		if _, err := tx.ExecContext(ctx, `UPDATE oauth_tokens SET revoked_at = now() WHERE COALESCE(family_id, id) = $1 AND revoked_at IS NULL`, family); err != nil {
+			s.fail(w, err)
+			return
+		}
+		_ = tx.Commit()
+		tokenErr(w, "invalid_grant", "this refresh token was already used; its access has been revoked")
+		return
+	case clientID != f.Get("client_id") || !s.Now().Before(expires):
+		tokenErr(w, "invalid_grant", "the refresh token doesn't match this client or has expired")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE oauth_tokens SET rotated_at = now() WHERE id = $1`, id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	out, err := s.issue(ctx, tx, family, clientID, ws, gw, principal)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) issue(ctx context.Context, tx *sql.Tx, family int64, clientID string, ws, gw, principal int64) (map[string]any, error) {
+	access, refresh := AccessPrefix+randomToken(), refreshPrefix+randomToken()
+	now := s.Now()
+	var fam any
+	if family != 0 {
+		fam = family
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_tokens (family_id, client_id, workspace_id, gateway_id, principal_id, access_hash, refresh_hash,
+			access_expires_at, refresh_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		fam, clientID, ws, gw, principal, hashOf(access), hashOf(refresh), now.Add(accessTTL), now.Add(refreshTTL)); err != nil {
+		return nil, err
+	}
+	return map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(accessTTL.Seconds()),
+		"refresh_token": refresh, "scope": scope}, nil
+}
+
+// Caller is who an access token speaks for.
+type Caller struct {
+	TokenID, WorkspaceID, GatewayID, PrincipalID int64
+	GatewayPublicID                              string
+	Plan                                         plan.Workspace
+}
+
+// VerifyAccessToken looks up an OAuth access token for the gateway.
+func VerifyAccessToken(ctx context.Context, db *sql.DB, token string, now time.Time) (Caller, error) {
+	var c Caller
+	var expires time.Time
+	var revoked bool
+	var paidUntil sql.NullTime
+	err := db.QueryRowContext(ctx, `SELECT t.id, t.workspace_id, t.gateway_id, t.principal_id, t.access_expires_at, t.revoked_at IS NOT NULL,
+			g.public_id, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
+		FROM oauth_tokens t JOIN gateways g ON g.workspace_id = t.workspace_id AND g.id = t.gateway_id JOIN workspaces w ON w.id = t.workspace_id
+		WHERE t.access_hash = $1`, hashOf(token)).Scan(&c.TokenID, &c.WorkspaceID, &c.GatewayID, &c.PrincipalID, &expires, &revoked,
+		&c.GatewayPublicID, &c.Plan.TrialEndsAt, &c.Plan.PaidBlocks, &paidUntil)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (revoked || !now.Before(expires))) {
+		return Caller{}, ErrInvalidToken
+	}
+	c.Plan.PaidUntil = paidUntil.Time
+	return c, err
+}
+
+var verifierChars = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+
+func validVerifierLike(s string) bool { return verifierChars.MatchString(s) }
+
+func pkceOK(verifier, challenge string) bool {
+	if !validVerifierLike(verifier) {
+		return false
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	return subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(challenge)) == 1
+}
+
+func randomToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func hashOf(t string) []byte {
+	h := sha256.Sum256([]byte(t))
+	return h[:]
+}
+
+func sameOrigin(r *http.Request) bool {
+	src := r.Header.Get("Origin")
+	if src == "" {
+		src = r.Header.Get("Referer")
+	}
+	u, err := url.Parse(src)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func regErr(w http.ResponseWriter, code, desc string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": code, "error_description": desc})
+}
+
+func tokenErr(w http.ResponseWriter, code, desc string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": code, "error_description": desc})
+}
+
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	s.logErr("oauth", err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+}
+
+func (s *Server) logErr(what string, err error) {
+	if s.Log != nil {
+		s.Log.Error("mcpauth: "+what, "err", err)
+	}
+}

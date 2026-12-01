@@ -33,6 +33,7 @@ import (
 	"github.com/mcpkg/mcpkg/internal/custody"
 	"github.com/mcpkg/mcpkg/internal/egress"
 	"github.com/mcpkg/mcpkg/internal/gateway"
+	"github.com/mcpkg/mcpkg/internal/mcpauth"
 	"github.com/mcpkg/mcpkg/internal/model"
 	"github.com/mcpkg/mcpkg/internal/store"
 	"github.com/mcpkg/mcpkg/internal/submit"
@@ -55,6 +56,7 @@ type Server struct {
 	Auth     *authn.Service   // nil while sign-in is off (ADR-0003)
 	Console  http.Handler     // the /api/v1/ management API; nil while sign-in is off
 	Gateway  *gateway.Gateway // the /mcp/{gateway} endpoint; nil while sign-in is off
+	OAuth    *mcpauth.Server  // OAuth for MCP clients (ADR-0005); nil while sign-in is off
 
 	searchMu     sync.Mutex
 	searchCache  map[store.SearchParams]searchEntry
@@ -217,9 +219,11 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			api.Custody = key
 			s.Console = api
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
+			s.Gateway.SiteURL = cfg.SiteURL
+			s.OAuth = mcpauth.New(st.DB, s.Auth, cfg.SiteURL, log, s.renderConsent)
 		}
 	}
-	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "account", "privacy", "console", "invite"} {
+	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "account", "privacy", "console", "invite", "oauth"} {
 		t, err := template.New("layout.html").Funcs(funcs()).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("template %s: %w", page, err)
@@ -268,6 +272,9 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.Gateway != nil {
 		mux.Handle("/mcp/{gateway}", s.Gateway.Handler()) // MCP clients, with gateway tokens (ADR-0004)
+	}
+	if s.OAuth != nil {
+		s.OAuth.Routes(mux)
 	}
 	mux.HandleFunc("GET /admin/review", s.adminOnly(s.review))
 	mux.HandleFunc("POST /admin/review/{id}", s.adminOnly(s.reviewPost))
@@ -345,6 +352,7 @@ type pageData struct {
 	Next        string
 	Account     *authn.Account
 	Contact     string // privacy contact address, when configured
+	OAuth       *mcpauth.Consent
 
 	Tool       *model.Tool
 	ReadmeHTML template.HTML

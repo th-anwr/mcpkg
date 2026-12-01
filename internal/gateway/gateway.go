@@ -31,6 +31,7 @@ import (
 
 	"github.com/mcpkg/mcpkg/internal/console"
 	"github.com/mcpkg/mcpkg/internal/custody"
+	"github.com/mcpkg/mcpkg/internal/mcpauth"
 	"github.com/mcpkg/mcpkg/internal/plan"
 	"github.com/mcpkg/mcpkg/internal/policy"
 )
@@ -49,6 +50,7 @@ type Gateway struct {
 	Log     *slog.Logger
 	Now     func() time.Time
 	Version string
+	SiteURL string // for the OAuth resource_metadata hint on 401
 
 	mu    sync.Mutex
 	tools map[toolsKey]toolsEntry
@@ -98,7 +100,11 @@ func (g *Gateway) Handler() http.Handler {
 		c, code, msg := g.authenticate(r)
 		if code != 0 {
 			if code == http.StatusUnauthorized {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="mcpkg gateway"`)
+				challenge := `Bearer realm="mcpkg gateway"`
+				if pub := r.PathValue("gateway"); publicIDPattern.MatchString(pub) && g.SiteURL != "" {
+					challenge += `, resource_metadata="` + mcpauth.MetadataURL(g.SiteURL, pub) + `"`
+				}
+				w.Header().Set("WWW-Authenticate", challenge)
 			}
 			http.Error(w, msg, code)
 			return
@@ -112,41 +118,56 @@ func (g *Gateway) Handler() http.Handler {
 func (g *Gateway) authenticate(r *http.Request) (caller, int, string) {
 	auth := r.Header.Get("Authorization")
 	token, ok := strings.CutPrefix(auth, "Bearer ")
-	if !ok || !strings.HasPrefix(token, console.TokenPrefix) {
-		return caller{}, http.StatusUnauthorized, "send your mcpkg gateway token as 'Authorization: Bearer mcpkg_gw_...'"
-	}
-	sum := sha256.Sum256([]byte(token))
 	var c caller
 	var publicID string
-	var expires time.Time
-	var revoked bool
 	var p plan.Workspace
-	var paidUntil sql.NullTime
-	ctx := r.Context()
-	// Account-level lookup by token hash, before any workspace is known.
-	err := g.DB.QueryRowContext(ctx, `SELECT t.id, t.workspace_id, t.gateway_id, t.principal_id, t.expires_at, t.revoked_at IS NOT NULL,
-			gw.public_id, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
-		FROM gateway_tokens t
-		JOIN gateways gw ON gw.workspace_id = t.workspace_id AND gw.id = t.gateway_id
-		JOIN workspaces w ON w.id = t.workspace_id
-		WHERE t.token_hash = $1`, sum[:]).Scan(&c.tokenID, &c.workspaceID, &c.gatewayID, &c.principalID, &expires, &revoked,
-		&publicID, &p.TrialEndsAt, &p.PaidBlocks, &paidUntil)
 	now := g.Now()
+	ctx := r.Context()
 	switch {
-	case errors.Is(err, sql.ErrNoRows), err == nil && (revoked || !now.Before(expires)):
-		return caller{}, http.StatusUnauthorized, "this gateway token is unknown, revoked or expired"
-	case err != nil:
-		g.logErr("token lookup", err)
-		return caller{}, http.StatusInternalServerError, "something went wrong"
+	case ok && strings.HasPrefix(token, mcpauth.AccessPrefix): // OAuth (ADR-0005)
+		oc, err := mcpauth.VerifyAccessToken(ctx, g.DB, token, now)
+		if errors.Is(err, mcpauth.ErrInvalidToken) {
+			return caller{}, http.StatusUnauthorized, "this access token is unknown, revoked or expired"
+		}
+		if err != nil {
+			g.logErr("oauth token lookup", err)
+			return caller{}, http.StatusInternalServerError, "something went wrong"
+		}
+		c = caller{workspaceID: oc.WorkspaceID, gatewayID: oc.GatewayID, principalID: oc.PrincipalID}
+		publicID, p = oc.GatewayPublicID, oc.Plan
+	case ok && strings.HasPrefix(token, console.TokenPrefix): // gateway token (ADR-0004)
+		sum := sha256.Sum256([]byte(token))
+		var expires time.Time
+		var revoked bool
+		var paidUntil sql.NullTime
+		// Account-level lookup by token hash, before any workspace is known.
+		err := g.DB.QueryRowContext(ctx, `SELECT t.id, t.workspace_id, t.gateway_id, t.principal_id, t.expires_at, t.revoked_at IS NOT NULL,
+				gw.public_id, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
+			FROM gateway_tokens t
+			JOIN gateways gw ON gw.workspace_id = t.workspace_id AND gw.id = t.gateway_id
+			JOIN workspaces w ON w.id = t.workspace_id
+			WHERE t.token_hash = $1`, sum[:]).Scan(&c.tokenID, &c.workspaceID, &c.gatewayID, &c.principalID, &expires, &revoked,
+			&publicID, &p.TrialEndsAt, &p.PaidBlocks, &paidUntil)
+		switch {
+		case errors.Is(err, sql.ErrNoRows), err == nil && (revoked || !now.Before(expires)):
+			return caller{}, http.StatusUnauthorized, "this gateway token is unknown, revoked or expired"
+		case err != nil:
+			g.logErr("token lookup", err)
+			return caller{}, http.StatusInternalServerError, "something went wrong"
+		}
+		p.PaidUntil = paidUntil.Time
+	default:
+		return caller{}, http.StatusUnauthorized, "sign in with OAuth, or send a gateway token as 'Authorization: Bearer mcpkg_gw_...'"
+	}
+	switch {
 	case publicID != r.PathValue("gateway"):
 		return caller{}, http.StatusForbidden, "this token belongs to a different gateway"
 	}
-	p.PaidUntil = paidUntil.Time
 	if !p.GatewayAllowed(now) {
 		return caller{}, http.StatusPaymentRequired, "plan_required: the workspace's free month is over"
 	}
 	var d policy.Decision
-	err = console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
 		var err error
 		if d, err = console.DecideGateway(ctx, tx, c.workspaceID, c.principalID, c.gatewayID, now); err != nil {
 			return err
@@ -297,7 +318,7 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			}
 			return tx.QueryRowContext(ctx, `INSERT INTO invocations (workspace_id, gateway_id, connection_id, principal_id, token_id, tool_name,
 					decision, grant_id, state, request_bytes, finished_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, 0), $9, $10, CASE WHEN $9 = 'denied' THEN now() END) RETURNING id`,
+				VALUES ($1, $2, $3, $4, NULLIF($5, 0), $6, $7, NULLIF($8, 0), $9, $10, CASE WHEN $9 = 'denied' THEN now() END) RETURNING id`,
 				c.workspaceID, c.gatewayID, conn.id, c.principalID, c.tokenID, tool, reason, d.GrantID, state, len(args)).Scan(&invID)
 		})
 		if err != nil {
@@ -419,6 +440,8 @@ func (g *Gateway) finish(c caller, invID int64, state, class string, reqBytes, r
 }
 
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+var publicIDPattern = regexp.MustCompile(`^gw_[0-9a-f]{16}$`)
 
 // exposedName keeps tool names stable across connection renames (G06):
 // c<connection id>__<tool>.

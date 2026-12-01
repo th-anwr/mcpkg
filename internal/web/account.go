@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/mcpkg/mcpkg/internal/authn"
+	"github.com/mcpkg/mcpkg/internal/mcpauth"
 )
 
 // Website sign-in pages (ADR-0003). Every route answers 404 while sign-in is
@@ -113,4 +114,14 @@ func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	d := s.base("Invitation", "")
 	s.render(w, "invite", d)
+}
+
+// renderConsent shows the OAuth approval page (or why the app can't connect).
+func (s *Server) renderConsent(w http.ResponseWriter, r *http.Request, c mcpauth.Consent) {
+	d := s.base("Connect an app", "")
+	d.OAuth = &c
+	if c.Error != "" {
+		d.Status = http.StatusBadRequest
+	}
+	s.render(w, "oauth", d)
 }

@@ -1,0 +1,19 @@
+{{define "content"}}
+<div class="narrow">
+{{with .OAuth}}
+  {{if .Error}}
+  <h1>Can't connect this app</h1>
+  <div class="callout bad">{{.Error}}</div>
+  {{else}}
+  <h1>Allow access?</h1>
+  <p class="lede"><b>{{.ClientName}}</b> wants to use the gateway <b>{{.GatewayName}}</b> in <b>{{.WorkspaceName}}</b> as you{{with .AccountName}} ({{.}}){{end}}.</p>
+  <p class="muted">It can call only the tools you are allowed to use through this gateway, and each call is recorded under your name. The app's access lasts until it's revoked or you lose access to the gateway.</p>
+  <form method="post" action="/oauth/authorize" class="inline-form">
+    {{range $k, $v := .Params}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+    <button type="submit" class="btn" name="decision" value="approve">Allow</button>
+    <button type="submit" class="btn-small" name="decision" value="deny">Deny</button>
+  </form>
+  {{end}}
+{{end}}
+</div>
+{{end}}
