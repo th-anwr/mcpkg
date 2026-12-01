@@ -19,6 +19,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-12-01 09:37 | `v0.1.5`, configuration only | core | Windows 11, Git Bash | Up on **https://mcpkglabs.com** (and www) with a Let's Encrypt certificate. HTTP redirects to HTTPS; the bare IP no longer serves the site. See "Domain and HTTPS". |
 | 2026-12-01 10:01 | `v0.1.6` (`07d397c`) | core only, deployed from a separate checkout (`.wt/v016`) so the worker loops keep their `v0.1.5` checkout | Windows 11, Git Bash | Up. Fixes N34: home page server time from 3–5 s to about the same as `/healthz`. Workers stay on `v0.1.5` (the change is web-only). |
 | 2026-12-01 15:21 | `v0.1.7` (`42b45a2`) | core only, deployed from a separate checkout (`.wt/sitefix`, own `.env` with v0.1.7 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Readable README tables, parsed front matter, badges load, "License not confirmed", honest labels; N35 fixed. |
+| 2026-12-01 16:32 | `v0.1.8` (`68c7236`) | core only, from a separate checkout (`.wt/gateway`, own `.env` with v0.1.8 images and the OAuth client settings); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Sign-in with GitHub and Google, /privacy, gateway tables (004) and sessions (005) created, still empty. |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -797,3 +798,19 @@ tool page                      0.91 s
 - `hhc-doc-mineru-mcp` README: front matter sits in a collapsed block, 7 tables are in scroll regions, the pepy Downloads badges load (the CSP now allows them), and the license reads "License not confirmed" instead of `NOASSERTION`.
 
 Follow-up: the very first visit after a restart still waits for the snapshot build. Building it once at startup would remove that wait.
+
+### v0.1.8 deploy (2026-12-01 16:32 UTC)
+
+Core only, from a separate checkout (`.wt/gateway`). Its `.env` holds the v0.1.8 images, the OAuth client settings from the owner's private `ops/oauth.env`, and a new random `SESSION_SECRET`. Workers stay on `v0.1.5`.
+
+The gate passed (go, docker, bench-gate). Migrations 004 (gateway tenancy) and 005 (sessions) applied; both tables are still empty.
+
+Checked in production:
+
+- `/signin` offers GitHub and Google. `/account` sends signed-out visitors to `/signin`. `/privacy` is up and linked from the footer.
+- Starting sign-in with GitHub redirects to github.com with the callback `https://mcpkglabs.com/auth/github/callback`.
+- Starting sign-in with Google redirects to accounts.google.com with PKCE (S256) and the callback `https://mcpkglabs.com/auth/google/callback`.
+- A full sign-in needs a person to log in; the owner is testing both providers.
+- The first home-page visit after the restart took 17.3 s while the snapshot was built (the follow-up noted under v0.1.7).
+
+CI note: the golangci-lint check ST1003 reported `fakeIdP` in one run and the `IdP` fields only in the next, so one change took two fix-ups (`b6de8fa`, `68c7236`).
