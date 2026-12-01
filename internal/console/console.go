@@ -48,6 +48,7 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API
 	a.mux.HandleFunc("GET /api/v1/workspaces/{ws}", a.member(a.workspace))
 	a.mux.HandleFunc("POST /api/v1/workspaces/{ws}/invites", a.member(a.createInvite))
 	a.mux.HandleFunc("POST /api/v1/invites/accept", a.signedIn(a.acceptInvite))
+	a.accessRoutes()
 	return a
 }
 
