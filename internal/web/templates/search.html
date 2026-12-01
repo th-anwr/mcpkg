@@ -38,7 +38,7 @@
   </aside>
   <section class="results">
     <h1 class="results-title">{{.Title}}</h1>
-    <p class="muted">{{num .Total}} server{{if ne .Total 1}}s{{end}}{{with $p.Category}} in {{catLabel .}}{{end}}</p>
+    <p class="muted">{{if gt .Total 1000}}1,000+ servers{{else}}{{num .Total}} server{{if ne .Total 1}}s{{end}}{{end}}{{with $p.Category}} in {{catLabel .}}{{end}}</p>
     {{if .Results}}
     <ul class="rows">{{range .Results}}{{template "row" .}}{{end}}</ul>
     <nav class="pager" aria-label="Pages">

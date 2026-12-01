@@ -56,6 +56,8 @@ type Server struct {
 	Console  http.Handler     // the /api/v1/ management API; nil while sign-in is off
 	Gateway  *gateway.Gateway // the /mcp/{gateway} endpoint; nil while sign-in is off
 
+	searchMu     sync.Mutex
+	searchCache  map[store.SearchParams]searchEntry
 	snapMu       sync.Mutex
 	snap         *catalogSnapshot
 	snapBuilding bool       // a background rebuild is running
@@ -101,6 +103,41 @@ func (s *Server) catalog() (*catalogSnapshot, error) {
 		return snap, nil
 	}
 	return s.rebuildSnapshot()
+}
+
+type searchEntry struct {
+	at    time.Time
+	res   []*model.Tool
+	total int
+}
+
+const (
+	searchTTL     = 5 * time.Minute
+	searchEntries = 500
+)
+
+// searchCached serves repeated public searches from memory for a few minutes:
+// broad terms rank tens of thousands of rows (about 1.3 s each time). The
+// key is the normalized parameters, and the cache is bounded.
+func (s *Server) searchCached(ctx context.Context, p store.SearchParams) ([]*model.Tool, int, error) {
+	p.Query = strings.ToLower(strings.Join(strings.Fields(p.Query), " "))
+	s.searchMu.Lock()
+	e, ok := s.searchCache[p]
+	s.searchMu.Unlock()
+	if ok && time.Since(e.at) < searchTTL {
+		return e.res, e.total, nil
+	}
+	res, total, err := s.Store.Search(ctx, p)
+	if err != nil {
+		return nil, 0, err
+	}
+	s.searchMu.Lock()
+	if s.searchCache == nil || len(s.searchCache) >= searchEntries {
+		s.searchCache = map[store.SearchParams]searchEntry{} // crude but bounded
+	}
+	s.searchCache[p] = searchEntry{at: time.Now(), res: res, total: total}
+	s.searchMu.Unlock()
+	return res, total, nil
 }
 
 // Warm builds the first catalog snapshot in the background when the server
@@ -397,7 +434,7 @@ func searchParams(r *http.Request) store.SearchParams {
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	p := searchParams(r)
-	res, total, err := s.Store.Search(r.Context(), p)
+	res, total, err := s.searchCached(r.Context(), p)
 	if err != nil {
 		s.serverError(w, err)
 		return
@@ -557,7 +594,7 @@ func (s *Server) toolJSON(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) searchJSON(w http.ResponseWriter, r *http.Request) {
 	p := searchParams(r)
-	res, total, err := s.Store.Search(r.Context(), p)
+	res, total, err := s.searchCached(r.Context(), p)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "search failed"})
 		return
@@ -566,7 +603,11 @@ func (s *Server) searchJSON(w http.ResponseWriter, r *http.Request) {
 	for _, t := range res {
 		out = append(out, s.public(t))
 	}
-	writeJSON(w, 200, map[string]any{"total": total, "results": out})
+	capped := total > store.SearchCountCap
+	if capped {
+		total = store.SearchCountCap
+	}
+	writeJSON(w, 200, map[string]any{"total": total, "total_is_lower_bound": capped, "results": out})
 }
 
 func (s *Server) statsJSON(w http.ResponseWriter, r *http.Request) {

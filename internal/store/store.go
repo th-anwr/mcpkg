@@ -497,6 +497,10 @@ type SearchParams struct {
 	Offset      int
 }
 
+// SearchCountCap: Search counts matches up to this many; a larger total is
+// reported as SearchCountCap+1, meaning "more than SearchCountCap".
+const SearchCountCap = 1000
+
 // Search returns listed tools matching the query.
 func (s *Store) Search(ctx context.Context, p SearchParams) ([]*model.Tool, int, error) {
 	if p.Limit <= 0 || p.Limit > 100 {
@@ -538,8 +542,11 @@ func (s *Store) Search(ctx context.Context, p SearchParams) ([]*model.Tool, int,
 		}
 	}
 	cond := strings.Join(where, " AND ")
+	// Count at most SearchCountCap+1 matches: an exact count of a broad
+	// query ("github" matches 42k servers) scanned the whole table a second
+	// time.
 	var total int
-	if err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM tools WHERE "+cond, args...).Scan(&total); err != nil {
+	if err := s.DB.QueryRowContext(ctx, fmt.Sprintf("SELECT count(*) FROM (SELECT 1 FROM tools WHERE %s LIMIT %d) m", cond, SearchCountCap+1), args...).Scan(&total); err != nil {
 		s.warn("search.count", err)
 		return nil, 0, err
 	}
