@@ -99,6 +99,20 @@ func (s *Server) catalog() (*catalogSnapshot, error) {
 	return s.rebuildSnapshot()
 }
 
+// Warm builds the first catalog snapshot in the background when the server
+// starts, so the first visitor after a restart doesn't wait for it (it took
+// 17-19 s after the v0.1.8 and v0.1.9 restarts).
+func (s *Server) Warm() {
+	if s.Store == nil {
+		return
+	}
+	go func() {
+		if _, err := s.rebuildSnapshot(); err != nil && s.Log != nil {
+			s.Log.Warn("catalog snapshot warm-up failed", "err", err)
+		}
+	}()
+}
+
 // rebuildSnapshot builds and stores a new snapshot unless another caller has
 // just done so. If a rebuild fails, the previous snapshot is kept.
 func (s *Server) rebuildSnapshot() (*catalogSnapshot, error) {
