@@ -1,20 +1,22 @@
 {{define "content"}}
 <section class="hero">
-  <h1>Every open-source MCP server.<br><span class="accent">Checked before you install it.</span></h1>
-  <p class="hero-sub">One place to find tools for AI agents, from every registry, with repo health, a security scan, a sandboxed smoke test, and exact install steps for your client.</p>
+  <h1>Find MCP servers.<br><span class="accent">See what was checked.</span></h1>
+  <p class="hero-sub">One place to find tools for AI agents, from every registry, with repo health, a security scan, a sandboxed smoke test, and install steps for MCP clients.</p>
   <form class="hero-search" action="/search" role="search">
     <input name="q" placeholder="What should your agent be able to do? e.g. get YouTube transcripts" aria-label="Search MCP servers" autofocus>
     <button type="submit">Search</button>
   </form>
   <div class="stats">
     <div><b>{{num .Stats.Listed}}</b><span>servers listed</span></div>
-    <div><b>{{num .Stats.Works}}</b><span>start and answer</span></div>
+    <div><b>{{num .Stats.Verified}}</b><span>fully checked</span></div>
+    <div><b>{{num .Stats.Works}}</b><span>passed MCP discovery</span></div>
     <div><b>{{num .Stats.NeedsKey}}</b><span>need an API key</span></div>
     <div><b>{{num .Stats.Broken}}</b><span>fail to start</span></div>
   </div>
+  <p class="stats-note">{{num .Stats.Pending}} still waiting for checks. Counts as of {{.StatsAt.UTC.Format "15:04"}} UTC. Passed MCP discovery means the server started in our sandbox and answered <code>tools/list</code>; it is not a functional or security guarantee.</p>
 </section>
 
-<section class="pipeline-strip" aria-label="How every server is checked">
+<section class="pipeline-strip" aria-label="How servers are checked">
   <div class="step"><span class="n">1</span><b>Repo health</b><small>commits, releases, PRs, issues</small></div>
   <div class="step"><span class="n">2</span><b>Security scan</b><small>the package you'd install</small></div>
   <div class="step"><span class="n">3</span><b>Smoke test</b><small>sandboxed, no network</small></div>
@@ -31,8 +33,8 @@
 
 <div class="two-col">
   <section>
-    <h2 class="section-title">Top verified</h2>
-    {{if .Top}}<ul class="rows">{{range .Top}}{{template "row" .}}{{end}}</ul>{{else}}<p class="empty">Nothing verified yet. Run discovery and the workers to fill the catalog.</p>{{end}}
+    <h2 class="section-title">Top scored</h2>
+    {{if .Top}}<ul class="rows">{{range .Top}}{{template "row" .}}{{end}}</ul>{{else}}<p class="empty">Nothing scored yet. Run discovery and the workers to fill the catalog.</p>{{end}}
   </section>
   <section>
     <h2 class="section-title">Recently active</h2>

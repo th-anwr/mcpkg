@@ -7,7 +7,7 @@
       <fieldset>
         <legend>Smoke test</legend>
         <label><input type="radio" name="status" value=""{{if eq $p.SmokeStatus ""}} checked{{end}}> Any</label>
-        <label><input type="radio" name="status" value="works"{{if eq $p.SmokeStatus "works"}} checked{{end}}> Works</label>
+        <label><input type="radio" name="status" value="works"{{if eq $p.SmokeStatus "works"}} checked{{end}}> Discovery passed</label>
         <label><input type="radio" name="status" value="needs_credentials"{{if eq $p.SmokeStatus "needs_credentials"}} checked{{end}}> Needs API key</label>
       </fieldset>
       <fieldset>

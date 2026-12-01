@@ -402,7 +402,7 @@ func (h *Health) graphql(ctx context.Context, reqs []GHRequest) (map[string]*ghR
 			OpenPRs: g.OpenPRs.TotalCount, MergedPRs: g.MergedPRs.TotalCount, ClosedPRs: g.ClosedPRs.TotalCount,
 			Contributors: g.MentionableUsers.TotalCount,
 		}
-		if g.LicenseInfo != nil {
+		if g.LicenseInfo != nil && g.LicenseInfo.SpdxID != "NOASSERTION" {
 			r.License = g.LicenseInfo.SpdxID
 		}
 		if g.DefaultBranchRef != nil {

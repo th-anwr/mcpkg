@@ -18,6 +18,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-12-01 08:05 | `v0.1.5` (`5de9310`) | 2 × c7a.xlarge spot workers, both in us-east-1a | Windows 11, Git Bash | Up. AWS accepts spot launches again (N30). Both workers took security and smoke jobs within a minute. See "Workers back". |
 | 2026-12-01 09:37 | `v0.1.5`, configuration only | core | Windows 11, Git Bash | Up on **https://mcpkglabs.com** (and www) with a Let's Encrypt certificate. HTTP redirects to HTTPS; the bare IP no longer serves the site. See "Domain and HTTPS". |
 | 2026-12-01 10:01 | `v0.1.6` (`07d397c`) | core only, deployed from a separate checkout (`.wt/v016`) so the worker loops keep their `v0.1.5` checkout | Windows 11, Git Bash | Up. Fixes N34: home page server time from 3–5 s to about the same as `/healthz`. Workers stay on `v0.1.5` (the change is web-only). |
+| 2026-12-01 15:21 | `v0.1.7` (`42b45a2`) | core only, deployed from a separate checkout (`.wt/sitefix`, own `.env` with v0.1.7 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Readable README tables, parsed front matter, badges load, "License not confirmed", honest labels; N35 fixed. |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -44,6 +45,7 @@ ok
 | N32 | Low | `push.sh` uploads untracked and git-excluded local folders (`ops/`, `.wt/`) to the box | Fixed in `v0.1.5`, verified in production: no stray copies after the deploy |
 | N33 | Low | A worker takes jobs before its egress proxy is up, so its first few sandbox jobs wait 10 minutes | **Open**: harmless, no attempts lost |
 | N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | Fixed in `v0.1.6`, verified in production |
+| N35 | Medium | The first home-page visit after each minute waits for the snapshot rebuild (4.8 s to first byte) | Fixed in `v0.1.7`, verified in production |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
 | N16 | Medium | SSH key saved with Windows line endings | Fixed in `8aba0db` |
@@ -756,3 +758,42 @@ core load average afterwards: 0.39
 ```
 
 The home page now answers as fast as `/healthz`. What's left is about three round trips of ~280 ms between India and us-east-1. The first visit after each minute waits for the rebuild (about 1–2 s; 6.8 s on the very first visit after the restart, with cold caches). A CDN in front of the site would cut the remaining distance for visitors far from Virginia.
+
+### N35 (Medium): the home page still stalls once a minute; README and label fixes
+
+Measured 2026-12-01 14:28 UTC from India with `curl`, two runs each:
+
+```
+/                          first byte 4.79 s, then 0.84 s   (snapshot rebuilt inside the request)
+/tool/hhc-doc-mineru-mcp   first byte 0.84-0.88 s
+/search?q=github           first byte 2.9-3.1 s             (about 2.4 s of server time; next to fix)
+```
+
+Fixed on branch `fix/site-readme-render` (not merged or deployed yet):
+
+- **N35:** once a snapshot exists, a stale one is served at once while a single background rebuild runs. Only the first request after a restart waits.
+- **Crushed README table columns (SITE-01):** `.markdown { overflow-wrap: anywhere }` let the browser's table layout shrink a column to one character. It is now `break-word`, and each table sits in its own labelled scroll region. Checked on the live DOM: `aws_refresh_if_expiring_soon` was split over about 5 lines at 360 px and 2 lines at 688 px; it now stays on one line, with no page-wide overflow.
+- **Broken badges (SITE-02):** our own CSP `img-src` allowlist blocked `static.pepy.tech`, Colab and jsDelivr images. The allowlist now lives in one list shared by the CSP and the renderer, with reviewed badge hosts added. Any other image renders as a labelled text chip instead of a broken image.
+- **Giant `name: mineru ...` heading (SITE-03):** leading YAML front matter was rendered as a rule plus a Setext heading. It is now parsed and kept in a collapsed "README metadata" block.
+- **`NOASSERTION` license badge (SITE-07):** it now shows "License not confirmed", and the GitHub GraphQL health path no longer stores it.
+- **Overclaiming labels (SITE-05/06):** "Works" is now "Discovery passed" (the server started in the sandbox and answered `tools/list`). The headline and "Top verified" no longer claim blanket checks. The home page shows fully-checked and waiting counts, with the snapshot time.
+
+### v0.1.7 deploy (2026-12-01 15:21 UTC)
+
+Core only, deployed from a separate checkout (`.wt/sitefix`, with its own `.env` set to the v0.1.7 images). Workers stay on `v0.1.5`.
+
+The first gated attempt stopped at 15:19Z with "GATE_SHA=v0.1.7 is not a commit in this checkout": the new tag hadn't been fetched into that worktree. Nothing was deployed. After `git fetch --tags origin` the gate passed (go, docker, bench-gate) and the core came up at 15:21Z.
+
+Checked in production:
+
+```
+first visit after restart     18.3 s to first byte (snapshot built once, while workers load the database)
+next visit                     0.83 s
+after the snapshot expired     0.83-0.86 s, three visits 15:23:24-26   (N35: was 4.8 s once a minute)
+tool page                      0.91 s
+```
+
+- Home page: new headline, plus "passed MCP discovery", "still waiting for checks" and "Top scored".
+- `hhc-doc-mineru-mcp` README: front matter sits in a collapsed block, 7 tables are in scroll regions, the pepy Downloads badges load (the CSP now allows them), and the license reads "License not confirmed" instead of `NOASSERTION`.
+
+Follow-up: the very first visit after a restart still waits for the snapshot build. Building it once at startup would remove that wait.
