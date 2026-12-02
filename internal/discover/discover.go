@@ -232,7 +232,11 @@ func (d *Discoverer) Upsert(ctx context.Context, c sources.Candidate) (UpsertRes
 		PublishedAt: c.PublishedAt, UpdatedAt: c.UpdatedAt, Stars: c.Stars, Raw: c.Raw, SeenAt: time.Now().UTC(),
 	}
 	vb, _ := json.Marshal(view)
-	if _, err := tx.ExecContext(ctx, `UPDATE tools SET sources = jsonb_set(sources, ARRAY[$2::text], $3::jsonb, true) WHERE id=$1`,
+	// source_keys lists the keys of sources, so the per-source count never
+	// reads the sources documents (N40). Set it wherever sources is written.
+	if _, err := tx.ExecContext(ctx, `UPDATE tools SET sources = jsonb_set(sources, ARRAY[$2::text], $3::jsonb, true),
+		source_keys = ARRAY(SELECT jsonb_object_keys(jsonb_set(sources, ARRAY[$2::text], $3::jsonb, true)))
+		WHERE id=$1`,
 		toolID, c.Source, string(vb)); err != nil {
 		return res, err
 	}
@@ -378,7 +382,9 @@ func primaryName(c sources.Candidate) string {
 
 func mergeTools(ctx context.Context, tx *sql.Tx, keep int64, drop []int64) error {
 	for _, id := range drop {
-		if _, err := tx.ExecContext(ctx, `UPDATE tools k SET sources = d.sources || k.sources FROM tools d WHERE k.id=$1 AND d.id=$2`, keep, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tools k SET sources = d.sources || k.sources,
+			source_keys = ARRAY(SELECT jsonb_object_keys(d.sources || k.sources))
+			FROM tools d WHERE k.id=$1 AND d.id=$2`, keep, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE identities SET tool_id=$1 WHERE tool_id=$2`, keep, id); err != nil {

@@ -85,6 +85,7 @@ Each candidate yields identity keys: `registry:<name>`, `npm:<pkg>`, `pypi:<pep5
 - A bare repo key is **weak**, because one monorepo hosts many servers. It merges only when that can't collide (for example a GitHub-search hit with no package, or a repo that doesn't already map to another package in the same ecosystem).
 - When strong keys point at two tools, they are merged.
 - Each source's view is stored under `tools.sources[<source>]`. Public fields are recomposed by precedence: registry > npm/PyPI > crates > GitHub > submit. Re-crawls are idempotent. Slugs never change.
+- `tools.source_keys` lists the keys of `tools.sources`, set in the same statement as every write of `sources`. Per-source counts read it, so they never load the `sources` documents (about 2 GB of TOAST, N40).
 
 ## Data model (Postgres)
 
