@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -73,6 +74,9 @@ func TestDecide(t *testing.T) {
 		if d.Allowed != c.allowed || d.Reason != c.reason || d.GrantID != c.grantID {
 			t.Errorf("%s: got %+v, want allowed=%v reason=%s grant=%d", c.name, d, c.allowed, c.reason, c.grantID)
 		}
+		if !d.Allowed && !slices.Contains(DenyReasons, d.Reason) {
+			t.Errorf("%s: reason %s is missing from DenyReasons", c.name, d.Reason)
+		}
 	}
 }
 
@@ -108,8 +112,12 @@ func TestEnterGateway(t *testing.T) {
 		{"auditor", Principal{ID: 3, Role: "auditor", Active: true}, shared, []Grant{{ID: 33, PrincipalID: 3, GatewayID: 100}}, ReasonAuditor},
 	}
 	for _, c := range cases {
-		if d := EnterGateway(c.p, c.gw, c.grants, now); d.Reason != c.reason || d.Allowed != (c.reason == ReasonAllowed) {
+		d := EnterGateway(c.p, c.gw, c.grants, now)
+		if d.Reason != c.reason || d.Allowed != (c.reason == ReasonAllowed) {
 			t.Errorf("%s: got %+v, want %s", c.name, d, c.reason)
+		}
+		if !d.Allowed && !slices.Contains(DenyReasons, d.Reason) {
+			t.Errorf("%s: reason %s is missing from DenyReasons", c.name, d.Reason)
 		}
 	}
 }

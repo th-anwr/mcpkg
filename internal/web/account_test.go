@@ -13,6 +13,7 @@ import (
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/config"
 	"github.com/mcpkg/mcpkg/internal/mcpauth"
+	"github.com/mcpkg/mcpkg/internal/policy"
 )
 
 // noSessions is an authn.Store with nobody signed in.
@@ -105,11 +106,18 @@ func TestConsolePages(t *testing.T) {
 	if rec := get("/console"); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/signin?next=/console" {
 		t.Errorf("signed-out console: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if rec := get("/invite"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `src="/static/console.js"`) {
-		t.Errorf("invite page: %d", rec.Code)
+	if rec := get("/invite"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `src="/static/console.js?v=`+staticVersions["console.js"]+`"`) {
+		t.Errorf("invite page: %d (the script URL must carry the file's version)", rec.Code)
 	}
-	if rec := get("/static/console.js"); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "innerHTML") {
-		t.Errorf("console.js: %d (and it must never use innerHTML)", rec.Code)
+	js := get("/static/console.js")
+	if js.Code != http.StatusOK || strings.Contains(js.Body.String(), "innerHTML") {
+		t.Errorf("console.js: %d (and it must never use innerHTML)", js.Code)
+	}
+	// Check access explains every denial in words, with the rule that fixes it.
+	for _, reason := range append([]string{"plan_required"}, policy.DenyReasons...) {
+		if !strings.Contains(js.Body.String(), reason+": ") {
+			t.Errorf("console.js does not explain the denial reason %s", reason)
+		}
 	}
 }
 

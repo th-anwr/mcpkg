@@ -20,6 +20,8 @@ func funcs() template.FuncMap {
 	return template.FuncMap{
 		"ago":   ago,
 		"stale": func(t *time.Time) bool { return t != nil && time.Since(*t) > StaleAfter },
+		// static is a static file's versioned URL.
+		"static": staticURL,
 		// rawText shows a benchmark's raw JSON as indented text ([]byte would print as numbers).
 		"rawText": func(b json.RawMessage) string {
 			var out bytes.Buffer

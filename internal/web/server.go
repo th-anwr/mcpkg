@@ -45,6 +45,29 @@ var templateFS embed.FS
 //go:embed static/*
 var staticFS embed.FS
 
+// staticVersions holds a short hash of each static file. Pages link to
+// /static/name?v=hash, so a release reaches browsers at once although
+// /static/ is cached for a day.
+var staticVersions = func() map[string]string {
+	out := map[string]string{}
+	entries, _ := staticFS.ReadDir("static")
+	for _, e := range entries {
+		if b, err := staticFS.ReadFile("static/" + e.Name()); err == nil {
+			sum := sha256.Sum256(b)
+			out[e.Name()] = hex.EncodeToString(sum[:6])
+		}
+	}
+	return out
+}()
+
+// staticURL is the versioned URL of one static file.
+func staticURL(name string) string {
+	if v, ok := staticVersions[name]; ok {
+		return "/static/" + name + "?v=" + v
+	}
+	return "/static/" + name
+}
+
 // Server is the HTTP application.
 type Server struct {
 	Cfg      config.Config

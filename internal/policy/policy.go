@@ -83,6 +83,11 @@ const (
 	ReasonNoConnectionGrant  = "no_connection_grant"
 )
 
+// DenyReasons lists every reason a denial can carry. The console explains
+// each one in words, and a test there keeps it complete.
+var DenyReasons = []string{ReasonInactive, ReasonAuditor, ReasonNotInGateway, ReasonPersonalConnection,
+	ReasonDenied, ReasonNoGatewayAccess, ReasonNoConnectionGrant}
+
 // Decide applies the rules to one call.
 func Decide(r Request, grants []Grant) Decision {
 	p := r.Principal

@@ -6,10 +6,10 @@
 <title>{{.Title}}{{if ne .Title .Site}} · {{.Site}}{{end}}</title>
 {{with .Description}}<meta name="description" content="{{.}}">{{end}}
 {{with .Canonical}}<link rel="canonical" href="{{.}}">{{end}}
-<link rel="stylesheet" href="/static/style.css">
-<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{static "style.css"}}">
+<link rel="icon" href="{{static "favicon.svg"}}" type="image/svg+xml">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Index for AI agents">
-<script src="/static/app.js" defer></script>
+<script src="{{static "app.js"}}" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>

@@ -211,16 +211,17 @@
         sections.push(formOf([field('name', 'New group')], 'Create group', (v) => run(() => api('POST', base + '/groups', v), 'Group created.')));
       }
       sections.push(h('h2', {}, 'Access rules'),
-        h('p', { class: 'muted' }, 'A call needs gateway access and a grant for the connection or tool. A deny always wins.'),
-        table(['Effect', 'Who', 'Gateway', 'Connection', 'Tool', 'Approval', ''], access.grants.map((g) => [
-          g.effect, g.principal_id ? memberName[g.principal_id] : 'group ' + groupName[g.group_id],
-          g.gateway_id ? gwName[g.gateway_id] : 'any', g.connection_id ? connName[g.connection_id] : '—', g.tool || (g.connection_id ? 'all tools' : '—'),
+        h('p', { class: 'muted' }, 'A call through a shared gateway needs two allow rules: gateway access (Gateway set, Connection empty) and connection use (Connection set; Gateway and Tool only narrow it). A connection’s owner needs only gateway access. A deny always wins.'),
+        table(['Effect', 'Type', 'Who', 'Gateway', 'Connection', 'Tool', 'Approval', ''], access.grants.map((g) => [
+          g.effect, g.connection_id ? 'connection use' : 'gateway access',
+          g.principal_id ? memberName[g.principal_id] : 'group ' + groupName[g.group_id],
+          g.gateway_id ? gwName[g.gateway_id] + (g.connection_id ? ' only' : '') : 'any', g.connection_id ? connName[g.connection_id] : '—', g.tool || (g.connection_id ? 'all tools' : '—'),
           g.require_approval ? 'yes' : 'no',
           manager ? h('button', { class: 'link', onclick: () => run(() => api('DELETE', base + '/grants/' + g.id), 'Rule removed.') }, 'Remove') : null,
         ])));
       if (manager) {
         const subjects = ws.members.map((m) => ['p' + m.id, m.name]).concat(access.groups.map((g) => ['g' + g.id, 'group: ' + g.name]));
-        sections.push(formOf([
+        const ruleForm = formOf([
           select('effect', [['allow', 'allow'], ['deny', 'deny']]),
           select('who', subjects, 'Who…'),
           select('gateway', access.gateways.map((g) => [g.id, g.name]), 'Gateway (optional)'),
@@ -232,12 +233,42 @@
           if (v.gateway) body.gateway_id = +v.gateway;
           if (v.connection) body.connection_id = +v.connection;
           run(() => api('POST', base + '/grants', body), 'Rule added.');
-        }));
+        });
+        // Say what the rule will do while it is filled in.
+        const ruleNote = h('p', { class: 'muted' });
+        const describeRule = () => {
+          const v = Object.fromEntries(new FormData(ruleForm).entries());
+          const deny = v.effect === 'deny', what = (v.tool || 'every tool') + ' on ' + connName[v.connection];
+          ruleNote.textContent = v.connection
+            ? 'Connection use: ' + (deny ? 'blocks ' + what + (v.gateway ? ' through ' + gwName[v.gateway] : ' everywhere') + '.'
+              : 'lets them call ' + what + (v.gateway ? ', only through ' + gwName[v.gateway] : ', through any gateway they can enter') +
+                '. They also need gateway access: a separate rule with Connection empty.')
+            : v.gateway ? 'Gateway access: ' + (deny ? 'blocks ' + gwName[v.gateway] + ' entirely.'
+              : 'lets them into ' + gwName[v.gateway] + '. Connections they don’t own also need a connection use rule.')
+              : 'Pick a Gateway for gateway access, or a Connection for connection use.';
+        };
+        ruleForm.addEventListener('input', describeRule);
+        describeRule();
+        sections.push(ruleForm, ruleNote);
       }
     }
 
-    // Access preview.
+    // Access preview. explain says why a check failed and which rule would fix
+    // it; a Go test checks that every denial reason the policy returns is here.
     const previewOut = h('div');
+    const explain = (reason, n) => {
+      const add = (rule) => (manager ? ' Add ' : ' An owner or admin can add ') + rule + '.';
+      return ({
+        no_gateway_access: 'No rule gives ' + n.who + ' access to ' + n.gw + '.' + add('an allow rule with Who and Gateway set, and Connection empty'),
+        no_connection_grant: 'No rule lets ' + n.who + ' call ' + n.tool + ' on ' + n.conn + ' through ' + n.gw + '.' + add('an allow rule with Who and Connection set (Tool optional)'),
+        explicit_deny: 'A deny rule matches this call, and a deny always wins.' + (manager ? ' Remove it under Access rules to allow the call.' : ''),
+        connection_not_in_gateway: n.conn + ' is not in ' + n.gw + '.' + (manager ? ' Add it in the gateway’s row under Gateways.' : ''),
+        personal_connection: n.conn + ' is personal: only its owner can use it, through their own personal gateway.',
+        auditor_cannot_invoke: 'Auditors can see the workspace but cannot call tools.',
+        inactive_principal: 'This member was removed from the workspace.',
+        plan_required: 'This workspace’s plan does not cover gateway calls right now.',
+      })[reason] || '';
+    };
     sections.push(h('h2', {}, 'Check access'),
       formOf([
         ws.role === 'member' ? null : select('principal', ws.members.map((m) => [m.id, m.name]), 'Me'),
@@ -245,10 +276,13 @@
         select('connection', access.connections.map((c) => [c.id, c.name]), 'Connection…'),
         h('input', { name: 'tool', placeholder: 'Tool name' }),
       ], 'Check', async (v) => {
+        if (!v.gateway || !v.connection) { flash('Pick a gateway and a connection.', true); return; }
         try {
           const r = await api('POST', base + '/access-preview', { principal_id: +v.principal || 0, gateway_id: +v.gateway, connection_id: +v.connection, tool: v.tool });
+          const why = r.allowed ? '' : explain(r.reason, { who: v.principal ? memberName[v.principal] : 'you', gw: gwName[v.gateway], conn: connName[v.connection], tool: v.tool.trim() });
           previewOut.replaceChildren(h('div', { class: 'callout ' + (r.allowed ? 'ok' : 'bad') },
-            r.allowed ? 'Allowed' + (r.require_approval ? ', with approval' : '') : 'Not allowed', ' (', r.reason, '). Nothing was called.'));
+            h('p', {}, r.allowed ? 'Allowed' + (r.require_approval ? ', with approval' : '') : 'Not allowed', ' (', r.reason, '). Nothing was called.'),
+            why ? h('p', {}, why) : null));
         } catch (e) { flash(e.message, true); }
       }), previewOut);
 
