@@ -22,6 +22,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-12-01 16:32 | `v0.1.8` (`68c7236`) | core only, from a separate checkout (`.wt/gateway`, own `.env` with v0.1.8 images and the OAuth client settings); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Sign-in with GitHub and Google, /privacy, gateway tables (004) and sessions (005) created, still empty. |
 | 2026-12-01 17:16 | `v0.1.9` (`e70a15b`) | core only, from `.wt/gateway` (same `.env`, v0.1.9 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Management API under /api/v1/ (workspaces, invites, groups, connections, gateways, grants, access preview); row-level security on 10 tables. |
 | 2026-12-01 19:01–19:04 | `v0.1.10` (`fb45b17`) | the 3 workers only, one at a time, from `.wt/workers` (worker `.env`, v0.1.10 images, no sign-in secrets); core stays on `v0.1.9` | Windows 11, Git Bash | Up. 4 smoke slots and 1 security slot per worker (was 2 and 2); restart-safe idle guard installed first. |
+| 2026-12-02 06:25 | `v0.1.11` (`0a030a1`) | core only, from `.wt/gateway` (its `.env` now holds `CUSTODY_KEY`); workers stay on `v0.1.10` | Windows 11, Git Bash | Up after one retry (N39). Gateway call path, MCP OAuth, console, discovery mode, rate limits, N37/N38 fixes; migrations 007–009. |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -50,8 +51,9 @@ ok
 | N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | Fixed in `v0.1.6`, verified in production |
 | N35 | Medium | The first home-page visit after each minute waits for the snapshot rebuild (4.8 s to first byte) | Fixed in `v0.1.7`, verified in production |
 | N36 | Medium | Smoke tests capped the scan at about 3,300 servers an hour (2 slots per worker) while security slots were about to sit idle | Fixed in `v0.1.10` (4 smoke, 1 security per worker) |
-| N37 | Low | First home-page visit after every core restart took 17–19 s (snapshot built on demand) | Fixed on branch `feat/gateway-calls` (`f9199a4`): built at server start |
-| N38 | Medium | Search for a broad term took about 3 s (42k matches ranked, then counted exactly) | Fixed on branch `feat/gateway-calls` (`1c5088f`): count capped at 1,000+, popular searches cached 5 min |
+| N37 | Low | First home-page visit after every core restart took 17–19 s (snapshot built on demand) | Fixed in `v0.1.11`: built at server start (still slow for the first ~15 s after a restart) |
+| N38 | Medium | Search for a broad term took about 3 s (42k matches ranked, then counted exactly) | Fixed in `v0.1.11`: count capped at 1,000+, popular searches cached 5 min (repeat "github": 3.2 s → 1.1 s) |
+| N39 | Low | Core bootstrap failed: unattended-upgrades held the dpkg lock | Retried once the lock was free; bootstrap now waits for the lock (`9060c4a`) |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
 | N16 | Medium | SSH key saved with Windows line endings | Fixed in `8aba0db` |
@@ -880,3 +882,19 @@ A narrower search table would make the first, uncached ranking faster too; that'
 - Failure rate: 46% of real starts were broken, the same share as across the catalogue before the change. No job died, and only one security job retried, so the higher load isn't causing timeouts.
 - Load was 7.7–10.5 on 4 vCPUs.
 - Totals: 72,596 of 185,930 servers checked (39%), with 104,925 smoke and 8,229 security jobs queued. That's about 6 hours more at this mix, or up to about 20 hours if the rest are mostly real installs.
+
+### v0.1.11 deploy (2026-12-02 06:25 UTC) and N39
+
+Core only, from `.wt/gateway` at the release commit. Its `.env` holds the OAuth client settings and the new `CUSTODY_KEY` (base64 of 32 random bytes, generated locally and never printed; private backup in `~/.mcpkg/`). The workers stay on `v0.1.10`.
+
+**N39.** The first attempt (06:23Z) passed the gate and uploaded the code, then failed at bootstrap's `packages` step with "Could not get lock /var/lib/dpkg/lock-frontend", held by `unattended-upgrades`. The running containers were untouched. Once the lock was free, the second attempt succeeded at 06:25Z. Bootstrap now sets `DPkg::Lock::Timeout` and waits for the locks (`9060c4a`).
+
+Checked in production:
+- Images: `mcpkg:v0.1.11`. Migrations 006–009 applied. Row-level security is on `connection_credentials`, `gateway_tokens` and `invocations`. The OAuth tables and `gateways.tool_mode` exist.
+- `/.well-known/oauth-authorization-server` names `https://mcpkglabs.com` as issuer, with S256 PKCE. An unknown gateway's resource metadata returns 404.
+- `POST /mcp/<gateway>` without a token answers 401 with `resource_metadata`.
+- `/console` sends signed-out visitors to sign-in. `/invite` and `/privacy` answer 200; `/api/v1/me` answers 401.
+- Search "github": 3.16 s uncached, 1.09 s cached. The API reports `total_is_lower_bound`.
+- Home page: 15.9 s for a request a few seconds after the restart, while the warm-up was still running; 0.89 s right after.
+
+**Workers.** The 2 spot workers had stopped overnight (they were no longer listed, so AWS didn't say why; most likely spot reclamation). At 06:23Z two new spot workers were launched (owner-approved, about US$0.18/hour). They were deployed with `v0.1.10` and given the restart-safe idle guard plus the 2026-12-06 02:00 UTC hard stop. All 3 workers were running 4 jobs each at 06:28Z. The catalogue was 60% checked (111,247 of 186,446).
