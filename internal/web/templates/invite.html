@@ -1,7 +1,11 @@
 {{define "content"}}
-<div class="narrow">
-  <div id="app" data-page="invite"><p class="muted">Opening your invitation…</p></div>
-  <noscript><div class="callout bad">Accepting an invitation needs JavaScript.</div></noscript>
+<div class="auth single">
+  <section class="auth-card" id="app" data-page="invite" aria-live="polite">
+    <span class="auth-mark" aria-hidden="true">{}</span>
+    <h1>Opening your invitation…</h1>
+    <p class="auth-sub">One moment.</p>
+    <noscript><div class="alert bad"><p>Accepting an invitation needs JavaScript.</p></div></noscript>
+  </section>
 </div>
 <script src="{{static "console.js"}}" defer></script>
 {{end}}

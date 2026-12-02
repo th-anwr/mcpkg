@@ -98,8 +98,8 @@ func (s *Server) consolePage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/signin?next=/console", http.StatusFound)
 		return
 	}
-	d := s.base("Console", "")
-	d.Nav = "account"
+	d := s.base("Dashboard", "")
+	d.Nav = "console" // the layout drops the footer and widens the top bar
 	s.render(w, "console", d)
 }
 

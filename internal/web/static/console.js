@@ -1,25 +1,49 @@
-// mcpkg console: a small client for /api/v1. No framework and no inline
+// mcpkg dashboard: a small client for /api/v1. No framework and no inline
 // script (the CSP allows only same-origin script files). Every value from the
-// API is inserted with textContent, never as HTML.
+// API is inserted as text, never parsed as markup.
+//
+// Messages have fixed places: a form's error sits right under that form (or
+// inside its dialog), and the outcome of a one-click action is a toast at the
+// top of the screen.
 'use strict';
 (function () {
   const app = document.getElementById('app');
   if (!app) return;
+  const SITE = document.title.split(' · ').pop() || 'mcpkg';
+
+  /* ---------- API ---------- */
+
+  const sentence = (s) => {
+    s = String(s || '').trim();
+    if (!s) return 'Something went wrong.';
+    s = s[0].toUpperCase() + s.slice(1);
+    return /[.!?]$/.test(s) ? s : s + '.';
+  };
 
   async function api(method, path, body) {
-    const opts = { method, credentials: 'same-origin', headers: {} };
+    const opts = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
     if (method !== 'GET') {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body || {});
     }
-    const res = await fetch('/api/v1' + path, opts);
+    let res;
+    try {
+      res = await fetch('/api/v1' + path, opts);
+    } catch (e) {
+      throw new Error('Network error. Check your connection and try again.');
+    }
     if (res.status === 204) return null;
     let data = null;
     try { data = await res.json(); } catch (e) { /* not JSON */ }
-    if (res.status === 401) { location.href = '/signin?next=' + encodeURIComponent(location.pathname); throw new Error('sign in first'); }
-    if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    if (res.status === 401) {
+      location.href = '/signin?next=' + encodeURIComponent(location.pathname);
+      throw new Error('Please sign in again.');
+    }
+    if (!res.ok) throw new Error(sentence((data && data.error) || 'Request failed (HTTP ' + res.status + ')'));
     return data;
   }
+
+  /* ---------- DOM helpers ---------- */
 
   function h(tag, attrs, ...kids) {
     const el = document.createElement(tag);
@@ -30,282 +54,1146 @@
       else if (k === 'value') el.value = v;
       else el.setAttribute(k, v === true ? '' : String(v));
     }
-    for (const kid of kids.flat()) {
+    for (const kid of kids.flat(Infinity)) {
       if (kid == null || kid === false) continue;
       el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
     }
     return el;
   }
 
-  let flashEl = null;
-  function flash(msg, bad) {
-    if (!flashEl) return;
-    flashEl.replaceChildren(msg ? h('div', { class: 'callout ' + (bad ? 'bad' : 'ok') }, msg) : '');
+  const SVG = 'http://www.w3.org/2000/svg';
+  const C = (cx, cy, r) => 'M' + (cx - r) + ' ' + cy + 'a' + r + ' ' + r + ' 0 1 0 ' + 2 * r + ' 0a' + r + ' ' + r + ' 0 1 0 ' + -2 * r + ' 0';
+  const ICONS = {
+    overview: ['M4 4h6v7H4z', 'M14 4h6v4h-6z', 'M14 12h6v8h-6z', 'M4 15h6v5H4z'],
+    plug: ['M9 3v5', 'M15 3v5', 'M6 8h12v3a6 6 0 0 1-12 0z', 'M12 17v4'],
+    gateway: [C(12, 5, 2.5), 'M12 7.5V15', 'M5 15.5V14a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1.5', C(5, 18, 2.5), C(12, 18, 2.5), C(19, 18, 2.5)],
+    shield: ['M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z', 'M9 12l2 2 4-4'],
+    key: [C(7.5, 15.5, 3.5), 'M10 13l9-9', 'M15.5 7.5l2.5 2.5', 'M18 5l2 2'],
+    chart: ['M3 3v18h18', 'M8 16v-5', 'M13 16V7', 'M18 16v-3'],
+    settings: ['M4 7h9', 'M17 7h3', C(15, 7, 2), 'M4 17h3', 'M11 17h9', C(9, 17, 2)],
+    users: [C(9, 8, 3.5), 'M2.5 20a6.5 6.5 0 0 1 13 0', 'M16 4.6a3.5 3.5 0 0 1 0 6.8', 'M18.5 14.2a6.5 6.5 0 0 1 3 5.8'],
+    plus: ['M12 5v14', 'M5 12h14'],
+    copy: ['M9 9h11v11H9z', 'M5 15H4V4h11v1'],
+    check: ['M5 12.5l4.5 4.5L19 7.5'],
+    x: ['M6 6l12 12', 'M18 6L6 18'],
+    alert: [C(12, 12, 9), 'M12 7.5V13', 'M12 16.5v.5'],
+    info: [C(12, 12, 9), 'M12 11v5.5', 'M12 7.5v.5'],
+    ok: [C(12, 12, 9), 'M8.5 12.5l2.5 2.5 4.5-5'],
+    chevrons: ['M8 9l4-4 4 4', 'M8 15l4 4 4-4'],
+    chevronRight: ['M9 6l6 6-6 6'],
+    logout: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'M16 17l5-5-5-5', 'M21 12H9'],
+    lock: ['M5 11h14v10H5z', 'M8 11V7a4 4 0 0 1 8 0v4'],
+    workspace: ['M3 21h18', 'M5 21V8l7-5 7 5v13', 'M9 21v-6h6v6'],
+    activity: ['M3 12h4l3-8 4 16 3-8h4'],
+    terminal: ['M4 17l6-5-6-5', 'M12 19h8'],
+    apps: ['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M16.5 13v7', 'M13 16.5h7'],
+  };
+  function icon(name, extra) {
+    const s = document.createElementNS(SVG, 'svg');
+    const attrs = { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false', class: 'icon' + (extra ? ' ' + extra : '') };
+    for (const [k, v] of Object.entries(attrs)) s.setAttribute(k, v);
+    for (const d of ICONS[name] || []) {
+      const p = document.createElementNS(SVG, 'path');
+      p.setAttribute('d', d);
+      s.append(p);
+    }
+    return s;
   }
 
-  // run wraps an action: show its error, then re-render on success.
-  async function run(fn, okMsg) {
-    try {
-      const out = await fn();
-      if (okMsg) flash(okMsg);
-      route();
-      return out;
-    } catch (e) {
-      flash(e.message, true);
-      return null;
+  /* ---------- Formatting ---------- */
+
+  const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const dateOnly = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+  const dayUTC = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+  const numbers = new Intl.NumberFormat();
+  const fmtDateTime = (s) => (s ? dateTime.format(new Date(s)) : '—');
+  const fmtDate = (s) => (s ? dateOnly.format(new Date(s)) : '—');
+  const fmtDay = (s) => (s ? dayUTC.format(new Date(s + 'T00:00:00Z')) : '—');
+  const fmtNum = (n) => numbers.format(n || 0);
+  const cap = (s) => (s ? String(s)[0].toUpperCase() + String(s).slice(1) : '');
+  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+  const initial = (s) => (String(s || '').trim()[0] || '?').toUpperCase();
+  const money = (cents) => 'US$' + (cents / 100).toFixed(0);
+  const daysLeft = (s) => Math.max(0, Math.ceil((new Date(s).getTime() - Date.now()) / 86400000));
+  function ago(s) {
+    if (!s) return 'Never';
+    const min = (Date.now() - new Date(s).getTime()) / 60000;
+    if (min < 1) return 'Just now';
+    if (min < 60) return Math.round(min) + ' min ago';
+    if (min < 1440) return Math.round(min / 60) + ' h ago';
+    if (min < 43200) return plural(Math.round(min / 1440), 'day') + ' ago';
+    return fmtDate(s);
+  }
+  const planTitle = (p) => (p.state === 'trial' ? 'Free trial' : p.state === 'active' ? 'Active' : 'Lapsed');
+  const planKind = (p) => (p.state === 'trial' ? 'accent' : p.state === 'active' ? 'ok' : 'bad');
+
+  /* ---------- Components ---------- */
+
+  const toasts = h('div', { class: 'toasts', 'aria-live': 'polite' });
+  document.body.append(toasts);
+  function toast(msg, kind) {
+    const bad = kind === 'bad';
+    const t = h('div', { class: 'toast ' + (bad ? 'bad' : 'ok'), role: bad ? 'alert' : 'status' },
+      icon(bad ? 'alert' : 'ok'), h('div', { class: 'toast-msg' }, msg),
+      h('button', { type: 'button', class: 'toast-close', 'aria-label': 'Dismiss', onclick: () => t.remove() }, icon('x')));
+    toasts.append(t);
+    setTimeout(() => t.remove(), bad ? 9000 : 3500);
+  }
+
+  // errorBox is the inline error shown right under a form.
+  function errorBox() {
+    const el = h('div', { class: 'alert bad', role: 'alert', hidden: true });
+    return {
+      el,
+      show(msg) { el.replaceChildren(icon('alert'), h('p', {}, msg)); el.hidden = false; },
+      clear() { el.hidden = true; el.replaceChildren(); },
+    };
+  }
+
+  async function busy(button, fn) {
+    if (!button) return fn();
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    try { return await fn(); } finally {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
     }
   }
 
-  function field(name, label, input) {
-    return h('label', { class: 'field' }, h('span', {}, label), input || h('input', { name }));
+  function btn(label, o) {
+    o = o || {};
+    return h('button', { type: o.type || 'button', class: 'btn' + (o.kind ? ' ' + o.kind : '') + (o.size ? ' ' + o.size : ''), onclick: o.onclick, title: o.title, 'aria-label': o.aria, disabled: o.disabled },
+      o.ic ? icon(o.ic) : null, label ? h('span', {}, label) : null);
   }
-  function select(name, options, first) {
-    return h('select', { name }, first ? h('option', { value: '' }, first) : null,
-      options.map(([v, t]) => h('option', { value: v }, t)));
+  const linkBtn = (label, href, kind, ic) => h('a', { class: 'btn ' + (kind || 'secondary') + ' sm', href }, label, ic ? icon(ic) : null);
+  const pill = (text, kind, dot) => h('span', { class: 'pill' + (kind ? ' ' + kind : '') + (dot ? ' dot' : '') }, text);
+  const muted = (text) => h('span', { class: 'muted' }, text);
+
+  let seq = 0;
+  function field(label, control, o) {
+    o = o || {};
+    if (!control.id) control.id = 'f' + (++seq);
+    return h('div', { class: 'field' },
+      h('label', { class: 'field-label', for: control.id }, label, o.optional ? h('span', { class: 'opt' }, ' (optional)') : null),
+      control, o.hint ? h('p', { class: 'field-hint' }, o.hint) : null);
   }
-  function formOf(children, submitLabel, onSubmit) {
-    const f = h('form', { class: 'inline-form' }, children, h('button', { type: 'submit', class: 'btn-small' }, submitLabel));
-    f.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      onSubmit(Object.fromEntries(new FormData(f).entries()), f);
+  const block = (label, node, hint) => h('div', { class: 'field' }, h('span', { class: 'field-label' }, label), node, hint ? h('p', { class: 'field-hint' }, hint) : null);
+  const input = (name, attrs) => h('input', Object.assign({ name, class: 'input', autocomplete: 'off' }, attrs || {}));
+  function select(name, options, o) {
+    o = o || {};
+    return h('select', { name, class: 'input', required: o.required },
+      o.placeholder != null ? h('option', { value: '' }, o.placeholder) : null,
+      options.map(([v, t]) => h('option', { value: v, selected: o.value != null && String(v) === String(o.value) }, t)));
+  }
+  const radio = (name, value, checked) => h('input', { type: 'radio', name, value, checked });
+  const segRadio = (name, value, label, checked) => h('label', {}, radio(name, value, checked), label);
+  const choice = (name, value, title, text, checked) => h('label', { class: 'choice' }, radio(name, value, checked), h('span', {}, h('b', {}, title), h('small', {}, text)));
+
+  function copyField(text, what) {
+    const code = h('code', { tabindex: '0' }, text);
+    const button = h('button', { type: 'button', 'aria-label': 'Copy ' + (what || 'value') }, icon('copy'), h('span', {}, 'Copy'));
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (e) {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        try { document.execCommand('copy'); } catch (e2) { /* the text stays selected */ }
+      }
+      button.replaceChildren(icon('check'), h('span', {}, 'Copied'));
+      setTimeout(() => button.replaceChildren(icon('copy'), h('span', {}, 'Copy')), 1500);
     });
-    return f;
+    return h('div', { class: 'copy-field' }, code, button);
   }
-  function table(head, rows) {
-    if (!rows.length) return h('p', { class: 'muted' }, 'None yet.');
-    return h('div', { class: 'table-wrap' }, h('table', { class: 'console-table' },
-      h('thead', {}, h('tr', {}, head.map((x) => h('th', {}, x)))),
-      h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, c)))))));
+
+  function dtable(cols, rows, label) {
+    return h('div', { class: 'table-scroll', role: label ? 'region' : null, 'aria-label': label, tabindex: label ? '0' : null },
+      h('table', { class: 'dtable' },
+        h('thead', {}, h('tr', {}, cols.map((c) => h('th', { scope: 'col', class: c.cls }, c.label)))),
+        h('tbody', {}, rows.map((r) => h('tr', {}, r.map((cell, i) => h('td', { class: cols[i].cls }, cell)))))));
   }
-  function secret(label, value, extra) {
-    const input = h('input', { readonly: true, value, class: 'secret', onfocus: (e) => e.target.select() });
-    return h('div', { class: 'callout ok' }, h('p', {}, h('b', {}, label)), input, extra || null);
+
+  function card(o) {
+    return h('section', { class: 'card' + (o.cls ? ' ' + o.cls : '') },
+      o.title ? h('div', { class: 'card-head' },
+        h('div', {}, h('h2', {}, o.title), o.desc ? h('p', {}, o.desc) : null),
+        o.actions && o.actions.length ? h('div', { class: 'actions' }, o.actions) : null) : null,
+      o.body, o.foot ? h('div', { class: 'card-foot' }, o.foot) : null);
   }
-  const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '—');
-  const money = (c) => 'US$' + (c / 100).toFixed(0) + '/month';
+  const cardBody = (...kids) => h('div', { class: 'card-body' }, kids);
+
+  function empty(ic, title, text, action) {
+    return h('div', { class: 'empty-box' }, h('span', { class: 'empty-icon' }, icon(ic)), h('h3', {}, title), text ? h('p', {}, text) : null, action || null);
+  }
+  const stack = (...kids) => h('div', { class: 'stack' }, kids);
+  function pageHead(title, desc, actions) {
+    return h('div', { class: 'page-head' },
+      h('div', {}, h('h1', {}, title), desc ? h('p', {}, desc) : null),
+      actions && actions.length ? h('div', { class: 'actions' }, actions) : null);
+  }
+  const kvRow = (key, ...vals) => h('div', { class: 'kv-row' }, h('dt', {}, key), h('dd', {}, vals));
+  function meter(used, limit) {
+    const pct = Math.min(100, Math.round((100 * used) / Math.max(1, limit)));
+    const bar = h('i');
+    bar.style.width = pct + '%';
+    return h('div', { class: 'meter' + (pct >= 90 ? ' warn' : ''), role: 'img', 'aria-label': used + ' of ' + limit + ' seats used' }, bar);
+  }
+
+  // A small form whose error appears directly under it.
+  function inlineForm(controls, label, onSubmit) {
+    const err = errorBox();
+    const submit = h('button', { type: 'submit', class: 'btn secondary' }, label);
+    const form = h('form', { class: 'input-group' }, controls, submit);
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      err.clear();
+      try { await busy(submit, () => onSubmit(Object.fromEntries(new FormData(form).entries()))); } catch (e) { err.show(e.message); }
+    });
+    return h('div', { class: 'inline-wrap' }, form, err.el);
+  }
+
+  // openDialog shows a modal form. onSubmit's error appears inside the
+  // dialog, above its buttons; returning true keeps the dialog open (after
+  // ui.show replaced its content, for example to show a secret once).
+  function openDialog(o) {
+    const titleId = 'dlg' + (++seq);
+    const err = errorBox();
+    const submit = o.submit ? h('button', { type: 'submit', class: 'btn' + (o.danger ? ' danger' : '') }, o.submit) : null;
+    const cancel = h('button', { type: 'button', class: 'btn secondary' }, submit ? 'Cancel' : 'Close');
+    const x = h('button', { type: 'button', class: 'icon-btn modal-close', 'aria-label': 'Close' }, icon('x'));
+    const bodyEl = h('div', { class: 'modal-body' }, o.body, err.el);
+    const foot = h('div', { class: 'modal-foot' }, cancel, submit);
+    const form = h('form', { class: 'modal-form' },
+      h('div', { class: 'modal-head' }, h('h2', { id: titleId }, o.title), o.desc ? h('p', {}, o.desc) : null, x), bodyEl, foot);
+    const dlg = h('dialog', { class: 'modal' + (o.wide ? ' wide' : ''), 'aria-labelledby': titleId }, form);
+    const close = () => { if (dlg.open) dlg.close(); };
+    cancel.addEventListener('click', close);
+    x.addEventListener('click', close);
+    let downOnBackdrop = false;
+    dlg.addEventListener('mousedown', (ev) => { downOnBackdrop = ev.target === dlg; });
+    dlg.addEventListener('click', (ev) => { if (ev.target === dlg && downOnBackdrop) close(); });
+    dlg.addEventListener('close', () => dlg.remove());
+    const ui = {
+      form, close, error: (m) => err.show(m),
+      show(node) {
+        bodyEl.replaceChildren(node);
+        const done = h('button', { type: 'button', class: 'btn', onclick: close }, 'Done');
+        foot.replaceChildren(done);
+        done.focus();
+      },
+    };
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (!submit || !o.onSubmit) return;
+      err.clear();
+      await busy(submit, async () => {
+        try {
+          const keep = await o.onSubmit(Object.fromEntries(new FormData(form).entries()), ui);
+          if (!keep) close();
+        } catch (e) {
+          err.show(e.message);
+        }
+      });
+    });
+    document.body.append(dlg);
+    dlg.showModal();
+    const first = bodyEl.querySelector('input:not([type=hidden]):not([type=radio]), select, textarea');
+    if (first) first.focus();
+    return ui;
+  }
+
+  function confirmDialog(o) {
+    openDialog({
+      title: o.title, body: h('p', { class: 'confirm-text' }, o.text), submit: o.confirm, danger: true,
+      onSubmit: async () => { await o.run(); await refresh(o.ok); },
+    });
+  }
+
+  /* ---------- State and routing ---------- */
+
+  const S = { me: null, id: '', d: null, check: null };
+  let lastKey = '';
+
+  function findMe(ws) {
+    const a = (S.me && S.me.account) || {};
+    let c = ws.members.filter((m) => m.kind !== 'service' && m.role === ws.role);
+    if (a.email) {
+      const byEmail = c.filter((m) => m.email === a.email);
+      if (byEmail.length) c = byEmail;
+    }
+    if (c.length > 1 && a.name) c = c.filter((m) => m.name === a.name);
+    return c.length === 1 ? c[0].id : 0;
+  }
+
+  async function loadWorkspace(id) {
+    const base = '/workspaces/' + encodeURIComponent(id);
+    const days = S.d && S.d.id === id ? S.d.days : 7;
+    const [ws, access, tokens, usage, apps] = await Promise.all([
+      api('GET', base), api('GET', base + '/access'), api('GET', base + '/tokens'),
+      api('GET', base + '/usage?days=' + days), api('GET', base + '/apps'),
+    ]);
+    const byID = (list) => Object.fromEntries(list.map((x) => [x.id, x]));
+    const d = {
+      id, base, days, ws, access, tokens: tokens.tokens || [], usage: usage.rows || [], apps: apps.apps || [],
+      manager: ws.role === 'owner' || ws.role === 'admin', auditor: ws.role === 'auditor',
+      members: byID(ws.members), conns: byID(access.connections), gws: byID(access.gateways), groups: byID(access.groups),
+      meId: findMe(ws),
+    };
+    d.memberName = (pid) => { const m = d.members[pid]; return m ? m.name || m.email || 'Member ' + pid : 'Former member'; };
+    d.connName = (cid) => (d.conns[cid] ? d.conns[cid].name : 'Connection ' + cid);
+    d.gwName = (gid) => (d.gws[gid] ? d.gws[gid].name : 'Gateway ' + gid);
+    d.groupName = (gid) => (d.groups[gid] ? d.groups[gid].name : 'Group ' + gid);
+    S.d = d;
+  }
+
+  // refresh reloads the workspace and redraws the current page.
+  async function refresh(msg) {
+    if (S.id) await loadWorkspace(S.id);
+    render(false);
+    if (msg) toast(msg);
+  }
+  // mutate runs a change; its error is left to the caller (a form shows it inline).
+  async function mutate(fn, msg) { await fn(); await refresh(msg); }
+  // act runs a one-click change; its error becomes a toast.
+  async function act(fn, msg, button) {
+    try { await busy(button, () => mutate(fn, msg)); } catch (e) { toast(e.message, 'bad'); }
+  }
+
+  function parseHash() {
+    const parts = decodeURIComponent(location.hash.slice(1)).split('/');
+    return { ws: parts[0] || '', page: parts[1] || 'overview', sub: parts[2] || '' };
+  }
+  const link = (page, sub) => '#' + encodeURIComponent(S.id) + '/' + page + (sub ? '/' + sub : '');
+  const mcpURL = (g) => location.origin + '/mcp/' + g.public_id;
+  const sidebar = () => document.getElementById('sidebar');
+  const main = () => document.getElementById('main');
 
   async function route() {
-    const id = decodeURIComponent(location.hash.slice(1));
+    const r = parseHash();
     try {
-      if (id) await renderWorkspace(id); else await renderHome();
+      if (!S.me) S.me = await api('GET', '/me');
+      if (!r.ws || r.ws === 'all') {
+        if (!r.ws && S.me.workspaces.length === 1) {
+          location.replace('#' + encodeURIComponent(S.me.workspaces[0].id));
+          return;
+        }
+        S.id = '';
+        S.d = null;
+        renderWorkspaces();
+        return;
+      }
+      if (r.ws !== S.id || !S.d) {
+        S.id = r.ws;
+        S.check = null;
+        showLoading();
+        await loadWorkspace(r.ws);
+      }
+      render(true);
     } catch (e) {
-      app.replaceChildren(h('div', { class: 'callout bad' }, e.message));
+      renderFatal(e);
     }
   }
 
-  async function renderHome() {
-    const me = await api('GET', '/me');
-    flashEl = h('div');
-    app.replaceChildren(
-      h('h1', {}, 'Your workspaces'),
-      h('p', { class: 'muted' }, 'Signed in as ', me.account.name || me.account.email, ' (', me.account.provider, ').'),
-      flashEl,
-      table(['Workspace', 'Your role', 'Plan', 'Seats'], me.workspaces.map((w) => [
-        h('a', { href: '#' + w.id }, w.name), w.role,
-        w.plan.state + (w.plan.state === 'trial' ? ' until ' + new Date(w.plan.trial_ends_at).toLocaleDateString() : ''),
-        w.plan.seats_used + ' of ' + w.plan.seat_limit,
-      ])),
-      h('h2', {}, 'New workspace'),
-      h('p', { class: 'muted' }, 'The first 30 days are free for up to 10 members. After that it costs US$5 a month per 10 members.'),
-      formOf([field('name', 'Name')], 'Create', (v) => run(async () => {
-        const w = await api('POST', '/workspaces', { name: v.name });
-        location.hash = w.id;
-      }, 'Workspace created.')),
-    );
+  const PAGES = {
+    overview: ['Overview', pageOverview], connections: ['Connections', pageConnections], gateways: ['Gateways', pageGateways],
+    access: ['Access', pageAccess], clients: ['Clients', pageClients], usage: ['Usage', pageUsage], settings: ['Settings', pageSettings],
+  };
+
+  function render(navigated) {
+    const r = parseHash();
+    const [title, page] = PAGES[r.page] || PAGES.overview;
+    renderSidebar(PAGES[r.page] ? r.page : 'overview');
+    const m = main();
+    m.replaceChildren(h('div', { class: 'app-inner' }, page(r.sub)));
+    document.title = title + ' · ' + S.d.ws.name + ' · ' + SITE;
+    const key = r.ws + '/' + r.page + '/' + r.sub;
+    if (navigated && lastKey && key !== lastKey) {
+      window.scrollTo(0, 0);
+      const h1 = m.querySelector('h1');
+      if (h1) { h1.tabIndex = -1; h1.focus(); }
+    }
+    lastKey = key;
   }
 
-  async function renderWorkspace(id) {
-    const base = '/workspaces/' + encodeURIComponent(id);
-    const [ws, access, tokens, usage, apps] = await Promise.all([
-      api('GET', base), api('GET', base + '/access'), api('GET', base + '/tokens'), api('GET', base + '/usage?days=7'), api('GET', base + '/apps'),
-    ]);
-    const manager = ws.role === 'owner' || ws.role === 'admin';
-    const memberName = Object.fromEntries(ws.members.map((m) => [m.id, m.name || m.email || ('#' + m.id)]));
-    const connName = Object.fromEntries(access.connections.map((c) => [c.id, c.name]));
-    const gwName = Object.fromEntries(access.gateways.map((g) => [g.id, g.name]));
-    const groupName = Object.fromEntries(access.groups.map((g) => [g.id, g.name]));
-    const me = ws.members.find((m) => m.role === ws.role && memberName[m.id]) || {};
-    flashEl = h('div');
-    const p = ws.plan;
-    const sections = [
-      h('p', {}, h('a', { href: '#' }, '← All workspaces')),
-      h('h1', {}, ws.name),
-      h('p', { class: 'muted' }, 'Your role: ', ws.role, ' · Plan: ', p.state,
-        p.state === 'trial' ? ' (free until ' + new Date(p.trial_ends_at).toLocaleDateString() + ')' : '',
-        ' · Seats: ', p.seats_used, ' of ', p.seat_limit, ' · After the trial: ', money(p.monthly_price_cents)),
-      flashEl,
+  function showLoading() {
+    main().replaceChildren(h('div', { class: 'app-inner loading-page', 'aria-busy': 'true' },
+      h('span', { class: 'skel skel-title' }), h('span', { class: 'skel skel-line' }), h('span', { class: 'skel skel-card' })));
+  }
+
+  function renderFatal(e) {
+    const sb = sidebar();
+    if (sb && S.me) renderSidebarLite(); else if (sb) sb.replaceChildren();
+    main().replaceChildren(h('div', { class: 'app-inner' }, card({
+      body: h('div', { class: 'empty-box' }, h('span', { class: 'empty-icon' }, icon('alert')),
+        h('h3', {}, 'Couldn’t load this page'), h('p', {}, e.message),
+        h('div', { class: 'input-group' }, btn('Try again', { onclick: () => { S.d = null; route(); } }),
+          S.me ? h('a', { class: 'btn secondary', href: '#all' }, 'All workspaces') : null)),
+    })));
+  }
+
+  /* ---------- Sidebar ---------- */
+
+  function accountBlock() {
+    const a = S.me.account;
+    const out = h('form', { method: 'post', action: '/signout' },
+      h('button', { type: 'submit', class: 'icon-btn', 'aria-label': 'Sign out', title: 'Sign out' }, icon('logout')));
+    return h('div', { class: 'sb-account' }, h('span', { class: 'avatar' }, initial(a.name || a.email)),
+      h('div', { class: 'who-meta' }, h('b', {}, a.name || a.email || 'You'), h('span', {}, a.email || cap(a.provider))), out);
+  }
+
+  function renderSidebar(page) {
+    const d = S.d, ws = d.ws, p = ws.plan;
+    const sel = h('select', { 'aria-label': 'Switch workspace' },
+      S.me.workspaces.map((w) => h('option', { value: w.id, selected: w.id === d.id }, w.name)),
+      h('option', { value: '__all' }, 'All workspaces…'), h('option', { value: '__new' }, 'New workspace…'));
+    sel.addEventListener('change', () => {
+      const v = sel.value;
+      sel.value = d.id;
+      if (v === '__all') location.hash = 'all';
+      else if (v === '__new') newWorkspaceDialog();
+      else if (v !== d.id) location.hash = encodeURIComponent(v);
+    });
+    const switcher = h('div', { class: 'ws-switch' }, h('span', { class: 'avatar sq' }, initial(ws.name)),
+      h('div', { class: 'ws-meta' }, h('b', {}, ws.name), h('span', {}, cap(ws.role) + ' · ' + planTitle(p))), icon('chevrons'), sel);
+    const item = (pg, label, ic, count) => h('a', { class: 'nav-link', href: link(pg), 'aria-current': page === pg ? 'page' : null },
+      icon(ic), h('span', {}, label), count ? h('span', { class: 'count' }, String(count)) : null);
+    const activeTokens = d.tokens.filter((t) => !t.revoked && new Date(t.expires_at).getTime() > Date.now()).length;
+    const nav = h('nav', { class: 'sb-nav', 'aria-label': 'Workspace sections' },
+      item('overview', 'Overview', 'overview'),
+      h('div', { class: 'nav-group' }, 'Build'),
+      item('connections', 'Connections', 'plug', d.access.connections.length),
+      item('gateways', 'Gateways', 'gateway', d.access.gateways.length),
+      h('div', { class: 'nav-group' }, 'Govern'),
+      item('access', 'Access', 'shield'),
+      item('clients', 'Clients', 'key', activeTokens + d.apps.length),
+      h('div', { class: 'nav-group' }, 'Monitor'),
+      item('usage', 'Usage', 'chart'),
+      h('div', { class: 'nav-group' }, 'Workspace'),
+      item('settings', 'Settings', 'settings'));
+    const plan = h('div', { class: 'plan-card' },
+      h('div', { class: 'plan-title' }, h('span', {}, planTitle(p)),
+        p.state === 'trial' ? pill(plural(daysLeft(p.trial_ends_at), 'day') + ' left', 'accent') : null),
+      meter(p.seats_used, p.seat_limit), h('span', {}, p.seats_used + ' of ' + p.seat_limit + ' seats used'));
+    sidebar().replaceChildren(switcher, nav, h('div', { class: 'sb-bottom' }, plan, accountBlock()));
+  }
+
+  function renderSidebarLite() {
+    const nav = h('nav', { class: 'sb-nav', 'aria-label': 'Workspaces' },
+      h('a', { class: 'nav-link', href: '#all', 'aria-current': 'page' }, icon('workspace'), h('span', {}, 'All workspaces')));
+    sidebar().replaceChildren(nav, h('div', { class: 'sb-bottom' }, accountBlock()));
+  }
+
+  /* ---------- Workspaces ---------- */
+
+  function renderWorkspaces() {
+    renderSidebarLite();
+    document.title = 'Workspaces · ' + SITE;
+    const list = S.me.workspaces;
+    const create = btn('New workspace', { ic: 'plus', onclick: newWorkspaceDialog });
+    const body = list.length
+      ? h('div', { class: 'ws-grid' }, list.map((w) => h('a', { class: 'card ws-card', href: '#' + encodeURIComponent(w.id) },
+        h('div', { class: 'ws-card-top' }, h('span', { class: 'avatar sq lg' }, initial(w.name)),
+          h('div', {}, h('b', {}, w.name), h('span', { class: 'cell-sub' }, cap(w.role)))),
+        h('div', { class: 'ws-card-meta' }, pill(planTitle(w.plan), planKind(w.plan)), pill(w.plan.seats_used + ' of ' + w.plan.seat_limit + ' seats')))))
+      : card({ body: empty('workspace', 'Create your first workspace', 'A workspace holds your connections, gateways, members and rules. Free for 30 days for up to 10 members; after that, US$5 a month for every 10 members.', btn('New workspace', { ic: 'plus', onclick: newWorkspaceDialog })) });
+    main().replaceChildren(h('div', { class: 'app-inner' }, stack(
+      pageHead('Workspaces', 'Signed in as ' + (S.me.account.name || S.me.account.email) + ' with ' + cap(S.me.account.provider) + '.', list.length ? [create] : []), body)));
+  }
+
+  function newWorkspaceDialog() {
+    openDialog({
+      title: 'New workspace', desc: 'Free for 30 days for up to 10 members. After that, US$5 a month for every 10 members.',
+      body: h('div', { class: 'form-grid' }, field('Name', input('name', { required: true, maxlength: '60', placeholder: 'e.g. Acme Engineering' }))),
+      submit: 'Create workspace',
+      onSubmit: async (v) => {
+        const w = await api('POST', '/workspaces', { name: v.name.trim() });
+        S.me = await api('GET', '/me');
+        location.hash = encodeURIComponent(w.id);
+        toast('Workspace created.');
+      },
+    });
+  }
+
+  /* ---------- Overview ---------- */
+
+  function setupSteps() {
+    const d = S.d, a = d.access;
+    const grants = a.grants || [];
+    const steps = [
+      { done: a.connections.length > 0, title: 'Add a connection', text: 'A remote MCP server, by its HTTPS endpoint.', label: 'Add connection', go: connectionDialog },
+      { done: a.connections.some((c) => c.status === 'ready'), title: 'Save its credential', text: 'A bearer token or header, or mark it as needing none.', label: 'Open connections', href: link('connections') },
+      { done: a.gateways.some((g) => g.connections.length > 0), title: 'Put it in a gateway', text: 'A gateway is one MCP URL for a set of connections.', label: 'Open gateways', href: link('gateways') },
+      {
+        done: a.gateways.some((g) => g.kind === 'personal' && g.connections.length > 0) || grants.some((g) => g.effect === 'allow' && g.gateway_id && !g.connection_id),
+        title: 'Allow access', text: d.manager ? 'Shared gateways need an access rule, even for owners. Personal gateways are yours already.' : 'Ask an owner or admin for access, or use a personal gateway.',
+        label: 'Add a rule', href: d.manager ? link('access', 'rules') : null,
+      },
+      { done: d.tokens.some((t) => !t.revoked) || d.apps.length > 0, title: 'Connect a client', text: 'Add the MCP URL to claude.ai, or create a token for Claude Code or Cursor.', label: 'Connect', href: link('gateways') },
     ];
-
-    // Members and invitations.
-    sections.push(h('h2', {}, 'Members'),
-      table(['Name', 'Email', 'Role'], ws.members.map((m) => [m.name, m.email || '—', m.role])));
-    if (manager) {
-      const out = h('div');
-      sections.push(formOf([field('role', 'Invite as', select('role', [['member', 'member'], ['admin', 'admin'], ['auditor', 'auditor']]))],
-        'Create invite link', async (v) => {
-          try {
-            const inv = await api('POST', base + '/invites', { role: v.role });
-            out.replaceChildren(secret('Invite link (shown once, valid 7 days):', inv.url));
-          } catch (e) { flash(e.message, true); }
-        }), out);
-    }
-
-    // Connections.
-    sections.push(h('h2', {}, 'Connections'),
-      h('p', { class: 'muted' }, 'Remote MCP servers. Their credentials are sealed at once and never shown again.'),
-      table(['Name', 'Endpoint', 'Scope', 'Status', 'Owner', 'Credential'], access.connections.map((c) => [
-        c.name, c.endpoint_url, c.scope, c.status, memberName[c.owner_id] || '#' + c.owner_id,
-        formOf([select('kind', [['bearer', 'Bearer token'], ['header', 'Custom header'], ['none', 'No credential']]),
-          h('input', { name: 'header_name', placeholder: 'Header (custom only)' }),
-          h('input', { name: 'value', type: 'password', placeholder: 'Secret', autocomplete: 'off' })],
-        'Save', (v) => run(() => api('PUT', base + '/connections/' + c.id + '/credential',
-          { kind: v.kind, header_name: v.header_name, value: v.kind === 'none' ? '' : v.value }), 'Credential saved.')),
-      ])));
-    if (ws.role !== 'auditor') {
-      sections.push(formOf([field('name', 'Name'), field('endpoint_url', 'HTTPS endpoint'),
-        field('scope', 'Scope', select('scope', manager ? [['workspace', 'workspace'], ['personal', 'personal']] : [['personal', 'personal']]))],
-      'Add connection', (v) => run(() => api('POST', base + '/connections', v), 'Connection added.')));
-    }
-
-    // Gateways and tokens.
-    const tokenOut = h('div');
-    sections.push(h('h2', {}, 'Gateways'),
-      h('p', { class: 'muted' }, 'A gateway is one MCP URL for a set of connections. Adding a connection gives nobody access: grants do.'),
-      h('p', { class: 'muted' }, 'claude.ai and Claude Desktop: add a custom connector with the MCP URL, then click Allow when asked. Claude Code, Cursor and others: create a token below.'),
-      table(['Name', 'Kind', 'Tools', 'MCP URL', 'Connections', ''], access.gateways.map((g) => [
-        g.name, g.kind,
-        h('span', {}, g.tool_mode === 'discovery' ? 'search + call' : 'all listed', (manager || g.kind === 'personal') ? h('button', {
-          class: 'link', title: 'Discovery mode lists only search_tools and call_tool, so models load fewer tool schemas.',
-          onclick: () => run(() => api('PATCH', base + '/gateways/' + g.id, { tool_mode: g.tool_mode === 'discovery' ? 'direct' : 'discovery' }), 'Tool mode changed.'),
-        }, g.tool_mode === 'discovery' ? 'list all' : 'use search') : null),
-        location.origin + '/mcp/' + g.public_id,
-        h('span', {}, g.connections.map((cid) => h('span', { class: 'chip' }, connName[cid] || '#' + cid,
-          (manager || g.kind === 'personal') ? h('button', { class: 'link', title: 'Remove', onclick: () => run(() =>
-            api('DELETE', base + '/gateways/' + g.id + '/connections/' + cid), 'Removed.') }, '×') : null)),
-        (manager || g.kind === 'personal') ? formOf([select('connection', access.connections.map((c) => [c.id, c.name]), 'Add connection…')],
-          'Add', (v) => v.connection && run(() => api('PUT', base + '/gateways/' + g.id + '/connections/' + v.connection), 'Connection added.')) : null),
-        formOf([h('input', { name: 'name', placeholder: 'Token name, e.g. claude-code' })], 'Create token', async (v) => {
-          try {
-            const t = await api('POST', base + '/gateways/' + g.id + '/tokens', { name: v.name || 'client' });
-            tokenOut.replaceChildren(secret('Gateway token (shown once):', t.token,
-              h('p', { class: 'muted small' }, 'Claude Code: claude mcp add --transport http mcpkg ', t.url,
-                ' --header "Authorization: Bearer ', t.token, '"')));
-          } catch (e) { flash(e.message, true); }
-        }),
-      ])), tokenOut);
-    if (ws.role !== 'auditor') {
-      sections.push(formOf([field('name', 'Name'),
-        field('kind', 'Kind', select('kind', manager ? [['shared', 'shared'], ['personal', 'personal']] : [['personal', 'personal']]))],
-      'Create gateway', (v) => run(() => api('POST', base + '/gateways', v), 'Gateway created.')));
-    }
-
-    // Groups and grants: shown to everyone but plain members, even before the
-    // first rule exists (the API sends grants: [] then, and null to members).
-    if (Array.isArray(access.grants)) {
-      sections.push(h('h2', {}, 'Groups'),
-        table(['Group', 'Members', ''], access.groups.map((g) => [g.name,
-          g.members.map((pid) => memberName[pid] || '#' + pid).join(', ') || '—',
-          manager ? formOf([select('principal', ws.members.map((m) => [m.id, m.name]), 'Add member…')], 'Add',
-            (v) => v.principal && run(() => api('PUT', base + '/groups/' + g.id + '/members/' + v.principal), 'Member added.')) : null])));
-      if (manager) {
-        sections.push(formOf([field('name', 'New group')], 'Create group', (v) => run(() => api('POST', base + '/groups', v), 'Group created.')));
-      }
-      sections.push(h('h2', {}, 'Access rules'),
-        h('p', { class: 'muted' }, 'A call through a shared gateway needs two allow rules: gateway access (Gateway set, Connection empty) and connection use (Connection set; Gateway and Tool only narrow it). A connection’s owner needs only gateway access. A deny always wins.'),
-        table(['Effect', 'Type', 'Who', 'Gateway', 'Connection', 'Tool', 'Approval', ''], access.grants.map((g) => [
-          g.effect, g.connection_id ? 'connection use' : 'gateway access',
-          g.principal_id ? memberName[g.principal_id] : 'group ' + groupName[g.group_id],
-          g.gateway_id ? gwName[g.gateway_id] + (g.connection_id ? ' only' : '') : 'any', g.connection_id ? connName[g.connection_id] : '—', g.tool || (g.connection_id ? 'all tools' : '—'),
-          g.require_approval ? 'yes' : 'no',
-          manager ? h('button', { class: 'link', onclick: () => run(() => api('DELETE', base + '/grants/' + g.id), 'Rule removed.') }, 'Remove') : null,
-        ])));
-      if (manager) {
-        const subjects = ws.members.map((m) => ['p' + m.id, m.name]).concat(access.groups.map((g) => ['g' + g.id, 'group: ' + g.name]));
-        const ruleForm = formOf([
-          select('effect', [['allow', 'allow'], ['deny', 'deny']]),
-          select('who', subjects, 'Who…'),
-          select('gateway', access.gateways.map((g) => [g.id, g.name]), 'Gateway (optional)'),
-          select('connection', access.connections.map((c) => [c.id, c.name]), 'Connection (optional)'),
-          h('input', { name: 'tool', placeholder: 'Tool (optional)' }),
-        ], 'Add rule', (v) => {
-          const body = { effect: v.effect, tool: v.tool };
-          if (v.who.startsWith('p')) body.principal_id = +v.who.slice(1); else if (v.who) body.group_id = +v.who.slice(1);
-          if (v.gateway) body.gateway_id = +v.gateway;
-          if (v.connection) body.connection_id = +v.connection;
-          run(() => api('POST', base + '/grants', body), 'Rule added.');
-        });
-        // Say what the rule will do while it is filled in.
-        const ruleNote = h('p', { class: 'muted' });
-        const describeRule = () => {
-          const v = Object.fromEntries(new FormData(ruleForm).entries());
-          const deny = v.effect === 'deny', what = (v.tool || 'every tool') + ' on ' + connName[v.connection];
-          ruleNote.textContent = v.connection
-            ? 'Connection use: ' + (deny ? 'blocks ' + what + (v.gateway ? ' through ' + gwName[v.gateway] : ' everywhere') + '.'
-              : 'lets them call ' + what + (v.gateway ? ', only through ' + gwName[v.gateway] : ', through any gateway they can enter') +
-                '. They also need gateway access: a separate rule with Connection empty.')
-            : v.gateway ? 'Gateway access: ' + (deny ? 'blocks ' + gwName[v.gateway] + ' entirely.'
-              : 'lets them into ' + gwName[v.gateway] + '. Connections they don’t own also need a connection use rule.')
-              : 'Pick a Gateway for gateway access, or a Connection for connection use.';
-        };
-        ruleForm.addEventListener('input', describeRule);
-        describeRule();
-        sections.push(ruleForm, ruleNote);
-      }
-    }
-
-    // Access preview. explain says why a check failed and which rule would fix
-    // it; a Go test checks that every denial reason the policy returns is here.
-    const previewOut = h('div');
-    const explain = (reason, n) => {
-      const add = (rule) => (manager ? ' Add ' : ' An owner or admin can add ') + rule + '.';
-      return ({
-        no_gateway_access: 'No rule gives ' + n.who + ' access to ' + n.gw + '.' + add('an allow rule with Who and Gateway set, and Connection empty'),
-        no_connection_grant: 'No rule lets ' + n.who + ' call ' + n.tool + ' on ' + n.conn + ' through ' + n.gw + '.' + add('an allow rule with Who and Connection set (Tool optional)'),
-        explicit_deny: 'A deny rule matches this call, and a deny always wins.' + (manager ? ' Remove it under Access rules to allow the call.' : ''),
-        connection_not_in_gateway: n.conn + ' is not in ' + n.gw + '.' + (manager ? ' Add it in the gateway’s row under Gateways.' : ''),
-        personal_connection: n.conn + ' is personal: only its owner can use it, through their own personal gateway.',
-        auditor_cannot_invoke: 'Auditors can see the workspace but cannot call tools.',
-        inactive_principal: 'This member was removed from the workspace.',
-        plan_required: 'This workspace’s plan does not cover gateway calls right now.',
-      })[reason] || '';
-    };
-    sections.push(h('h2', {}, 'Check access'),
-      formOf([
-        ws.role === 'member' ? null : select('principal', ws.members.map((m) => [m.id, m.name]), 'Me'),
-        select('gateway', access.gateways.map((g) => [g.id, g.name]), 'Gateway…'),
-        select('connection', access.connections.map((c) => [c.id, c.name]), 'Connection…'),
-        h('input', { name: 'tool', placeholder: 'Tool name' }),
-      ], 'Check', async (v) => {
-        if (!v.gateway || !v.connection) { flash('Pick a gateway and a connection.', true); return; }
-        try {
-          const r = await api('POST', base + '/access-preview', { principal_id: +v.principal || 0, gateway_id: +v.gateway, connection_id: +v.connection, tool: v.tool });
-          const why = r.allowed ? '' : explain(r.reason, { who: v.principal ? memberName[v.principal] : 'you', gw: gwName[v.gateway], conn: connName[v.connection], tool: v.tool.trim() });
-          previewOut.replaceChildren(h('div', { class: 'callout ' + (r.allowed ? 'ok' : 'bad') },
-            h('p', {}, r.allowed ? 'Allowed' + (r.require_approval ? ', with approval' : '') : 'Not allowed', ' (', r.reason, '). Nothing was called.'),
-            why ? h('p', {}, why) : null));
-        } catch (e) { flash(e.message, true); }
-      }), previewOut);
-
-    // Tokens and usage.
-    sections.push(h('h2', {}, 'Gateway tokens'),
-      table(['Name', 'Gateway', 'Member', 'Expires', 'Last used', ''], tokens.tokens.map((t) => [
-        t.name, gwName[t.gateway_id] || '#' + t.gateway_id, memberName[t.principal_id] || '#' + t.principal_id, fmtDate(t.expires_at), fmtDate(t.last_used_at),
-        t.revoked ? 'revoked' : h('button', { class: 'link', onclick: () => run(() => api('DELETE', base + '/tokens/' + t.id), 'Token revoked.') }, 'Revoke'),
-      ])),
-      h('h2', {}, 'Connected apps'),
-      h('p', { class: 'muted' }, 'Apps such as claude.ai that you allowed with OAuth. Revoking one ends its access at once.'),
-      table(['App', 'Gateway', 'Member', 'Connected', 'Last refresh', ''], apps.apps.map((a) => [
-        a.client_name, gwName[a.gateway_id] || '#' + a.gateway_id, memberName[a.principal_id] || '#' + a.principal_id, fmtDate(a.connected_at), fmtDate(a.last_refresh),
-        h('button', { class: 'link', onclick: () => run(() => api('DELETE', base + '/apps/' + a.id), 'App access revoked.') }, 'Revoke'),
-      ])),
-      h('h2', {}, 'Usage, last 7 days'),
-      h('p', { class: 'muted' }, 'Calls through the gateway. Estimated tokens measure MCP payload size, not a model bill.'),
-      table(['Day', 'Member', 'Connection', 'Tool', 'Outcome', 'Calls', 'Est. tokens'], usage.rows.map((u) => [
-        u.day, memberName[u.principal_id] || '#' + u.principal_id, connName[u.connection_id] || '#' + u.connection_id, u.tool, u.state, u.calls, u.est_tokens,
-      ])));
-    void me;
-    app.replaceChildren(...sections);
+    return steps;
   }
+
+  function pageOverview() {
+    const d = S.d, a = d.access, p = d.ws.plan;
+    const ready = a.connections.filter((c) => c.status === 'ready').length;
+    const shared = a.gateways.filter((g) => g.kind === 'shared').length;
+    const calls = d.usage.reduce((n, u) => n + u.calls, 0);
+    const est = d.usage.reduce((n, u) => n + u.est_tokens, 0);
+    const out = [pageHead(d.ws.name, cap(d.ws.role) + ' · ' + planTitle(p) + (p.state === 'trial' ? ' until ' + fmtDate(p.trial_ends_at) : ''),
+      d.auditor ? [] : [btn('Add connection', { kind: 'secondary', ic: 'plus', onclick: connectionDialog }), btn('Create gateway', { ic: 'plus', onclick: gatewayDialog })])];
+    if (!d.auditor) {
+      const steps = setupSteps();
+      const done = steps.filter((s) => s.done).length;
+      if (done < steps.length) {
+        let firstOpen = true;
+        out.push(card({
+          title: 'Get started', desc: 'Five steps to your first tool call through ' + SITE + '.',
+          actions: [h('span', { class: 'progress-label' }, done + ' of ' + steps.length + ' done')],
+          body: h('ol', { class: 'checklist' }, steps.map((s, i) => {
+            let action = null;
+            if (!s.done && (s.go || s.href)) {
+              const kind = firstOpen ? '' : 'secondary';
+              action = s.go ? btn(s.label, { kind, size: 'sm', onclick: s.go }) : h('a', { class: 'btn sm ' + kind, href: s.href }, s.label);
+            }
+            if (!s.done) firstOpen = false;
+            return h('li', { class: s.done ? 'done' : null },
+              h('span', { class: 'step-dot', 'aria-hidden': 'true' }, s.done ? icon('check') : String(i + 1)),
+              h('div', { class: 'step-text' }, h('b', {}, s.title, s.done ? h('span', { class: 'sr-only' }, ' (done)') : null), h('span', {}, s.text)), action);
+          })),
+        }));
+      }
+    }
+    const stat = (ic, label, value, sub) => h('div', { class: 'card stat' }, h('div', { class: 'stat-label' }, icon(ic), label),
+      h('div', { class: 'stat-value' }, String(value)), h('div', { class: 'stat-sub' }, sub));
+    out.push(h('div', { class: 'stat-grid' },
+      stat('plug', 'Connections', ready + ' / ' + a.connections.length, 'ready to use'),
+      stat('gateway', 'Gateways', a.gateways.length, shared + ' shared · ' + (a.gateways.length - shared) + ' personal'),
+      stat('users', 'Members', p.seats_used + ' / ' + p.seat_limit, 'seats used'),
+      stat('activity', 'Calls', fmtNum(calls), 'last ' + d.days + ' days · ~' + fmtNum(est) + ' tokens')));
+
+    const gws = a.gateways;
+    const gwCard = card({
+      title: 'Gateways', desc: 'Each gateway is one MCP URL.', actions: gws.length ? [linkBtn('View all', link('gateways'), 'ghost', 'chevronRight')] : [],
+      body: gws.length
+        ? cardBody(h('div', { class: 'kv-rows' }, gws.slice(0, 4).map((g) => h('div', { class: 'gw-mini' },
+          h('div', { class: 'gw-mini-top' }, h('b', {}, g.name), pill(g.kind === 'shared' ? 'Shared' : 'Personal', g.kind === 'shared' ? 'accent' : ''),
+            h('span', { class: 'muted small' }, plural(g.connections.length, 'connection'))), copyField(mcpURL(g), 'MCP URL')))))
+        : empty('gateway', 'No gateways yet', 'Create one to get an MCP URL for your clients.', d.auditor ? null : btn('Create gateway', { size: 'sm', ic: 'plus', onclick: gatewayDialog })),
+    });
+    const recent = [...d.usage].sort((x, y) => y.day.localeCompare(x.day) || y.calls - x.calls).slice(0, 6);
+    const usageCard = card({
+      title: 'Recent calls', desc: 'Per day, member and tool.', actions: recent.length ? [linkBtn('View usage', link('usage'), 'ghost', 'chevronRight')] : [],
+      body: recent.length
+        ? dtable([{ label: 'Tool' }, { label: 'Member' }, { label: 'Outcome' }, { label: 'Calls', cls: 'num' }],
+          recent.map((u) => [toolCell(u), d.memberName(u.principal_id), outcome(u.state), fmtNum(u.calls)]))
+        : empty('activity', 'No calls yet', 'Calls through your gateways appear here as they happen.'),
+    });
+    out.push(h('div', { class: 'grid-2' }, gwCard, usageCard));
+    return stack(out);
+  }
+
+  function toolCell(u) {
+    return h('div', {}, h('span', { class: 'mono cell-main' }, u.tool), h('span', { class: 'cell-sub' }, S.d.connName(u.connection_id) + ' · ' + fmtDay(u.day)));
+  }
+  function outcome(state) {
+    const map = {
+      succeeded: ['Succeeded', 'ok'], failed: ['Failed', 'bad'], denied: ['Denied', 'warn'],
+      unknown: ['Outcome unknown', 'warn'], dispatched: ['In flight', 'info'], admitted: ['Not sent', ''],
+    };
+    const [text, kind] = map[state] || [cap(String(state || 'unknown').replace(/_/g, ' ')), ''];
+    return pill(text, kind, true);
+  }
+
+  /* ---------- Connections ---------- */
+
+  const canManageConn = (c) => S.d.manager || (S.d.meId && c.owner_id === S.d.meId);
+  function connStatus(c) {
+    if (c.status === 'ready') return pill('Ready', 'ok', true);
+    if (c.status === 'pending') return pill('Needs credential', 'warn', true);
+    return pill(cap(c.status), '', true);
+  }
+
+  function pageConnections() {
+    const d = S.d, conns = d.access.connections;
+    const add = d.auditor ? null : btn('Add connection', { ic: 'plus', onclick: connectionDialog });
+    const head = pageHead('Connections', 'Remote MCP servers your gateways can reach. A credential is sealed when you save it and is never shown again.', add ? [add] : []);
+    if (!conns.length) {
+      return stack(head, card({ body: empty('plug', 'No connections yet', 'Add a remote MCP server by its HTTPS endpoint, for example https://mcp.deepwiki.com/mcp.', d.auditor ? null : btn('Add connection', { ic: 'plus', onclick: connectionDialog })) }));
+    }
+    const rows = conns.map((c) => [
+      h('div', {}, h('span', { class: 'cell-main' }, c.name), h('span', { class: 'cell-sub mono' }, c.endpoint_url)),
+      pill(c.scope === 'workspace' ? 'Workspace' : 'Personal', c.scope === 'workspace' ? 'accent' : ''),
+      connStatus(c),
+      h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(d.memberName(c.owner_id))), d.memberName(c.owner_id)),
+      canManageConn(c) ? btn(c.status === 'ready' ? 'Replace credential' : 'Set credential', { kind: c.status === 'ready' ? 'secondary' : '', size: 'sm', ic: 'lock', onclick: () => credentialDialog(c) }) : null,
+    ]);
+    return stack(head, card({ body: dtable([{ label: 'Connection' }, { label: 'Scope' }, { label: 'Status' }, { label: 'Owner' }, { label: '', cls: 'act' }], rows, 'Connections') }));
+  }
+
+  function connectionDialog() {
+    const d = S.d;
+    const scopes = d.manager
+      ? [['workspace', 'Workspace: shared through gateways and rules'], ['personal', 'Personal: only you can use it']]
+      : [['personal', 'Personal: only you can use it']];
+    openDialog({
+      title: 'Add a connection', desc: 'A remote MCP server that speaks Streamable HTTP. You save its credential next.',
+      body: h('div', { class: 'form-grid' },
+        field('Name', input('name', { required: true, maxlength: '60', placeholder: 'e.g. deepwiki' })),
+        field('HTTPS endpoint', input('endpoint_url', { type: 'url', required: true, placeholder: 'https://mcp.example.com/mcp', inputmode: 'url', spellcheck: 'false' }), { hint: 'The server’s MCP URL. It must be reachable over public HTTPS.' }),
+        field('Scope', select('scope', scopes, { value: d.manager ? 'workspace' : 'personal' }))),
+      submit: 'Add connection',
+      onSubmit: async (v) => {
+        const c = await api('POST', d.base + '/connections', { name: v.name.trim(), endpoint_url: v.endpoint_url.trim(), scope: v.scope });
+        await refresh('Connection added.');
+        const conn = S.d.conns[c.id];
+        if (conn) setTimeout(() => credentialDialog(conn, true), 0);
+      },
+    });
+  }
+
+  function credentialDialog(c, fresh) {
+    const kind = select('kind', [['bearer', 'Bearer token'], ['header', 'Custom header'], ['none', 'No credential needed']], { value: 'bearer' });
+    const header = input('header_name', { placeholder: 'e.g. X-API-Key', maxlength: '100', spellcheck: 'false' });
+    const headerField = field('Header name', header);
+    const secret = input('value', { type: 'password', autocomplete: 'new-password', placeholder: 'Paste the token or key', spellcheck: 'false' });
+    const secretField = field('Secret', secret, { hint: 'Sealed at once with a key only the gateway holds. Nobody can read it back, including you.' });
+    const sync = () => {
+      headerField.hidden = kind.value !== 'header';
+      secretField.hidden = kind.value === 'none';
+      header.required = kind.value === 'header';
+      secret.required = kind.value !== 'none';
+    };
+    kind.addEventListener('change', sync);
+    sync();
+    openDialog({
+      title: 'Credential for ' + c.name,
+      desc: fresh ? c.name + ' was added. Tell the gateway how to sign in to it.' : 'Saving replaces the credential stored now.',
+      body: h('div', { class: 'form-grid' }, field('Type', kind), headerField, secretField),
+      submit: 'Save credential',
+      onSubmit: async (v) => {
+        await api('PUT', S.d.base + '/connections/' + c.id + '/credential',
+          { kind: v.kind, header_name: v.kind === 'header' ? v.header_name.trim() : '', value: v.kind === 'none' ? '' : v.value });
+        await refresh('Credential saved for ' + c.name + '.');
+      },
+    });
+  }
+
+  /* ---------- Gateways ---------- */
+
+  function pageGateways() {
+    const d = S.d, gws = d.access.gateways;
+    const create = d.auditor ? null : btn('Create gateway', { ic: 'plus', onclick: gatewayDialog });
+    const head = pageHead('Gateways', 'A gateway is one MCP URL for a set of connections. Adding a connection gives nobody access: access rules do.', create ? [create] : []);
+    if (!gws.length) {
+      return stack(head, card({ body: empty('gateway', 'No gateways yet', 'Create a gateway, add connections to it, then connect claude.ai, Claude Code or Cursor with its URL.', d.auditor ? null : btn('Create gateway', { ic: 'plus', onclick: gatewayDialog })) }));
+    }
+    return stack(head, gws.map(gatewayCard));
+  }
+
+  function gatewayCard(g) {
+    const d = S.d;
+    const canEdit = d.manager || g.kind === 'personal';
+    const chips = g.connections.map((cid) => h('span', { class: 'chip' }, d.connName(cid),
+      canEdit ? h('button', {
+        type: 'button', class: 'chip-x', title: 'Remove', 'aria-label': 'Remove ' + d.connName(cid) + ' from ' + g.name,
+        onclick: () => act(() => api('DELETE', d.base + '/gateways/' + g.id + '/connections/' + cid), d.connName(cid) + ' removed from ' + g.name + '.'),
+      }, icon('x')) : null));
+    const free = d.access.connections.filter((c) => !g.connections.includes(c.id));
+    const addConn = canEdit && free.length
+      ? inlineForm([select('connection', free.map((c) => [c.id, c.name]), { placeholder: 'Add a connection…', required: true })], 'Add',
+        (v) => mutate(() => api('PUT', d.base + '/gateways/' + g.id + '/connections/' + v.connection), d.connName(+v.connection) + ' added to ' + g.name + '.'))
+      : null;
+    const mode = (label, value) => {
+      const on = (g.tool_mode === 'discovery') === (value === 'discovery');
+      return h('button', {
+        type: 'button', 'aria-pressed': on ? 'true' : 'false', disabled: !canEdit,
+        onclick: on ? null : (ev) => act(() => api('PATCH', d.base + '/gateways/' + g.id, { tool_mode: value }), 'Tool listing changed for ' + g.name + '.', ev.currentTarget),
+      }, label);
+    };
+    return h('section', { class: 'card gw-card' },
+      h('div', { class: 'card-head' },
+        h('div', {}, h('h2', {}, g.name, ' ', pill(g.kind === 'shared' ? 'Shared' : 'Personal', g.kind === 'shared' ? 'accent' : '')),
+          h('p', {}, g.kind === 'shared' ? 'Members reach it through access rules.' : 'Only its owner can use it.')),
+        h('div', { class: 'actions' }, d.auditor ? null : btn('Create token', { kind: 'secondary', size: 'sm', ic: 'key', onclick: () => tokenDialog(g) }))),
+      cardBody(h('dl', { class: 'kv-rows' },
+        kvRow('MCP URL', copyField(mcpURL(g), 'MCP URL')),
+        kvRow('Connections', h('div', { class: 'chip-row' }, chips.length ? chips : muted('None yet. Add one to expose its tools.')), addConn),
+        kvRow('Tool listing', h('div', {}, h('div', { class: 'seg', role: 'group', 'aria-label': 'Tool listing for ' + g.name }, mode('All tools', 'direct'), mode('Search + call', 'discovery'))),
+          h('p', { class: 'field-hint' }, 'Search + call lists only search_tools and call_tool, so models load fewer tool schemas.')),
+        kvRow('Connect a client', h('div', { class: 'connect-grid' },
+          h('div', {}, h('b', {}, 'claude.ai and Claude Desktop'), h('p', { class: 'field-hint' }, 'Settings → Connectors → Add custom connector. Paste the MCP URL, then click Allow when asked.')),
+          h('div', {}, h('b', {}, 'Claude Code, Cursor and others'), h('p', { class: 'field-hint' }, 'Create a token and send it as an Authorization: Bearer header.')))))));
+  }
+
+  function gatewayDialog() {
+    const d = S.d;
+    const kinds = d.manager ? [['shared', 'Shared: members reach it through access rules'], ['personal', 'Personal: only you']] : [['personal', 'Personal: only you']];
+    openDialog({
+      title: 'Create a gateway', desc: 'You get one MCP URL. Then add connections to it.',
+      body: h('div', { class: 'form-grid' },
+        field('Name', input('name', { required: true, maxlength: '60', placeholder: 'e.g. Engineering' })),
+        field('Kind', select('kind', kinds, { value: d.manager ? 'shared' : 'personal' }))),
+      submit: 'Create gateway',
+      onSubmit: async (v, ui) => {
+        const g = await api('POST', d.base + '/gateways', { name: v.name.trim(), kind: v.kind });
+        await refresh('Gateway created.');
+        const extra = [];
+        if (g.kind === 'shared' && S.d.manager && S.d.meId) {
+          extra.push(btn('Give myself access', {
+            kind: 'secondary', ic: 'shield',
+            onclick: (ev) => {
+              const b = ev.currentTarget;
+              act(() => api('POST', S.d.base + '/grants', { effect: 'allow', principal_id: S.d.meId, gateway_id: g.id }), 'You can now enter ' + g.name + '.', b).then(ui.close);
+            },
+          }));
+        }
+        ui.show(h('div', { class: 'form-grid' },
+          h('div', { class: 'alert ok' }, icon('ok'), h('p', {}, g.name + ' is ready. This is its MCP URL:')),
+          copyField(location.origin + '/mcp/' + g.public_id, 'MCP URL'),
+          h('p', { class: 'field-hint' }, g.kind === 'shared'
+            ? 'Nobody can use a shared gateway until an access rule lets them in, owners included. Next, add connections to it.'
+            : 'Next, add connections to it.'),
+          extra.length ? h('div', {}, extra) : null));
+        return true;
+      },
+    });
+  }
+
+  function tokenDialog(g) {
+    const slug = g.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'mcpkg';
+    openDialog({
+      title: 'Create a token for ' + g.name, desc: 'For Claude Code, Cursor and other clients that send a header. The token acts as you, with your access.',
+      body: h('div', { class: 'form-grid' }, field('Token name', input('name', { required: true, maxlength: '60', placeholder: 'e.g. claude-code-laptop' }), { hint: 'Helps you recognise it later under Clients.' })),
+      submit: 'Create token',
+      onSubmit: async (v, ui) => {
+        const t = await api('POST', S.d.base + '/gateways/' + g.id + '/tokens', { name: v.name.trim() || 'client' });
+        await refresh('Token created.');
+        ui.show(h('div', { class: 'form-grid' },
+          h('div', { class: 'alert warn' }, icon('lock'), h('p', {}, 'Copy the token now. It is shown only once; if you lose it, revoke it and create a new one.')),
+          block('Token', copyField(t.token, 'token')),
+          block('Claude Code', copyField('claude mcp add --transport http ' + slug + ' ' + t.url + ' --header "Authorization: Bearer ' + t.token + '"', 'command')),
+          h('p', { class: 'field-hint' }, 'Other clients: send Authorization: Bearer <token> to ', t.url, '.')));
+        return true;
+      },
+    });
+  }
+
+  /* ---------- Access ---------- */
+
+  function pageAccess(sub) {
+    const d = S.d, rules = Array.isArray(d.access.grants);
+    const tabs = [['members', 'Members']];
+    if (rules) tabs.push(['groups', 'Groups'], ['rules', 'Access rules']);
+    tabs.push(['check', 'Check access']);
+    if (!tabs.some(([k]) => k === sub)) sub = rules ? 'rules' : 'members';
+    const actions = [];
+    if (d.manager && sub === 'members') actions.push(btn('Invite member', { ic: 'plus', onclick: inviteDialog }));
+    if (d.manager && sub === 'groups') actions.push(btn('New group', { ic: 'plus', onclick: groupDialog }));
+    if (d.manager && sub === 'rules') actions.push(btn('Add rule', { ic: 'plus', onclick: () => ruleDialog() }));
+    const nav = h('nav', { class: 'subtabs', 'aria-label': 'Access sections' },
+      tabs.map(([k, label]) => h('a', { href: link('access', k), 'aria-current': k === sub ? 'page' : null }, label)));
+    const body = { members: tabMembers, groups: tabGroups, rules: tabRules, check: tabCheck }[sub]();
+    return stack(pageHead('Access', 'Who is in this workspace, and the rules that decide who can call what.', actions), nav, body);
+  }
+
+  function tabMembers() {
+    const d = S.d, p = d.ws.plan;
+    const rows = d.ws.members.map((m) => [
+      h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(m.name || m.email)),
+        h('span', {}, h('span', { class: 'cell-main' }, m.name || m.email || 'Member ' + m.id, m.id === d.meId ? muted(' (you)') : null),
+          m.email ? h('span', { class: 'cell-sub' }, m.email) : null)),
+      pill(cap(m.role), m.role === 'owner' ? 'accent' : ''),
+      m.kind === 'service' ? 'Service' : 'Person',
+    ]);
+    const parts = [card({ title: 'Members', desc: p.seats_used + ' of ' + p.seat_limit + ' seats used.', body: dtable([{ label: 'Member' }, { label: 'Role' }, { label: 'Kind' }], rows) })];
+    if (d.manager && d.ws.invites && d.ws.invites.length) {
+      parts.push(card({
+        title: 'Open invitations', desc: 'Links not used yet. Each works once.',
+        body: dtable([{ label: 'Role' }, { label: 'Expires' }], d.ws.invites.map((i) => [pill(cap(i.role)), fmtDateTime(i.expires_at)])),
+      }));
+    }
+    parts.push(card({
+      title: 'Roles', body: cardBody(h('dl', { class: 'kv-rows' },
+        kvRow('Owner', h('span', {}, 'Everything, including inviting admins.')),
+        kvRow('Admin', h('span', {}, 'Manages connections, gateways, members and rules.')),
+        kvRow('Member', h('span', {}, 'Uses the gateways rules let them into; can add personal connections and gateways.')),
+        kvRow('Auditor', h('span', {}, 'Sees the workspace and its usage; cannot call tools.')))),
+    }));
+    return stack(parts);
+  }
+
+  function inviteDialog() {
+    const d = S.d;
+    const roles = d.ws.role === 'owner' ? [['member', 'Member'], ['admin', 'Admin'], ['auditor', 'Auditor']] : [['member', 'Member'], ['auditor', 'Auditor']];
+    openDialog({
+      title: 'Invite a member', desc: 'Create a link and send it to them. It works once and expires in 7 days.',
+      body: h('div', { class: 'form-grid' }, field('Role', select('role', roles, { value: 'member' }), { hint: 'Members use gateways that rules let them into. Admins manage the workspace. Auditors can look but not call tools.' })),
+      submit: 'Create invite link',
+      onSubmit: async (v, ui) => {
+        const inv = await api('POST', d.base + '/invites', { role: v.role });
+        await refresh('Invite link created.');
+        ui.show(h('div', { class: 'form-grid' },
+          h('div', { class: 'alert warn' }, icon('lock'), h('p', {}, 'Copy the link now: it is shown only once. Anyone with it can join as ' + v.role + ' until it is used or expires.')),
+          copyField(inv.url, 'invite link')));
+        return true;
+      },
+    });
+  }
+
+  function tabGroups() {
+    const d = S.d, groups = d.access.groups;
+    if (!groups.length) {
+      return card({ body: empty('users', 'No groups yet', 'A group lets one rule cover many members, for example Engineering or Support.', d.manager ? btn('New group', { ic: 'plus', onclick: groupDialog }) : null) });
+    }
+    const rows = groups.map((g) => {
+      const free = d.ws.members.filter((m) => !g.members.includes(m.id));
+      return [
+        h('span', { class: 'cell-main' }, g.name),
+        h('div', { class: 'chip-row' }, g.members.length ? g.members.map((pid) => h('span', { class: 'chip' }, d.memberName(pid))) : muted('No members yet')),
+        d.manager && free.length
+          ? inlineForm([select('principal', free.map((m) => [m.id, m.name || m.email]), { placeholder: 'Add a member…', required: true })], 'Add',
+            (v) => mutate(() => api('PUT', d.base + '/groups/' + g.id + '/members/' + v.principal), d.memberName(+v.principal) + ' added to ' + g.name + '.'))
+          : null,
+      ];
+    });
+    return card({ body: dtable([{ label: 'Group' }, { label: 'Members' }, { label: '', cls: 'act' }], rows, 'Groups') });
+  }
+
+  function groupDialog() {
+    openDialog({
+      title: 'New group', desc: 'Add members to it, then use it in access rules.',
+      body: h('div', { class: 'form-grid' }, field('Name', input('name', { required: true, maxlength: '60', placeholder: 'e.g. Engineering' }))),
+      submit: 'Create group',
+      onSubmit: async (v) => { await api('POST', S.d.base + '/groups', { name: v.name.trim() }); await refresh('Group created.'); },
+    });
+  }
+
+  function subject(g) {
+    const d = S.d;
+    return g.principal_id
+      ? h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(d.memberName(g.principal_id))), d.memberName(g.principal_id))
+      : h('span', { class: 'who' }, h('span', { class: 'avatar sq' }, icon('users')), 'Group: ' + d.groupName(g.group_id));
+  }
+  function ruleText(g) {
+    const d = S.d;
+    const who = g.principal_id ? d.memberName(g.principal_id) : 'group ' + d.groupName(g.group_id);
+    if (!g.connection_id) return cap(g.effect) + ' ' + who + ' into ' + (g.gateway_id ? d.gwName(g.gateway_id) : 'any gateway') + '.';
+    return cap(g.effect) + ' ' + who + ' to call ' + (g.tool || 'every tool') + ' on ' + d.connName(g.connection_id) + (g.gateway_id ? ' through ' + d.gwName(g.gateway_id) : '') + '.';
+  }
+
+  function tabRules() {
+    const d = S.d, grants = d.access.grants;
+    const howto = h('div', { class: 'alert info' }, icon('info'), h('div', {},
+      h('p', {}, h('b', {}, 'How access works. '), 'A call through a shared gateway needs two allow rules:'),
+      h('ul', { class: 'legend-list' },
+        h('li', {}, h('b', {}, 'Gateway access'), ': Who and Gateway set, Connection empty. Lets them into the gateway.'),
+        h('li', {}, h('b', {}, 'Connection use'), ': Who and Connection set. Lets them call its tools; a Gateway or Tool only narrows it.')),
+      h('p', {}, 'A connection’s owner needs only gateway access. A deny always wins.')));
+    if (!grants.length) {
+      return stack(howto, card({ body: empty('shield', 'No access rules yet', 'Nobody can call tools through a shared gateway until a rule lets them in, owners included.', d.manager ? btn('Add rule', { ic: 'plus', onclick: () => ruleDialog() }) : null) }));
+    }
+    const rows = grants.map((g) => [
+      pill(g.effect === 'deny' ? 'Deny' : 'Allow', g.effect === 'deny' ? 'bad' : 'ok', true),
+      g.connection_id ? 'Connection use' : 'Gateway access',
+      subject(g),
+      g.gateway_id ? d.gwName(g.gateway_id) + (g.connection_id ? ' only' : '') : muted('Any'),
+      g.connection_id ? d.connName(g.connection_id) : muted('—'),
+      g.tool ? h('code', {}, g.tool) : muted(g.connection_id ? 'All tools' : '—'),
+      g.require_approval ? pill('Required', 'warn') : muted('No'),
+      d.manager ? btn('Remove', {
+        kind: 'danger-ghost', size: 'sm', aria: 'Remove rule: ' + ruleText(g),
+        onclick: () => confirmDialog({ title: 'Remove this rule?', text: ruleText(g) + ' Calls that depend on it stop working at once.', confirm: 'Remove rule', run: () => api('DELETE', d.base + '/grants/' + g.id), ok: 'Rule removed.' }),
+      }) : null,
+    ]);
+    return stack(howto, card({
+      body: dtable([{ label: 'Effect' }, { label: 'Type' }, { label: 'Who' }, { label: 'Gateway' }, { label: 'Connection' }, { label: 'Tool' }, { label: 'Approval' }, { label: '', cls: 'act' }], rows, 'Access rules'),
+    }));
+  }
+
+  function describeRule(v) {
+    const d = S.d;
+    const who = !v.who ? 'They' : v.who[0] === 'p' ? d.memberName(+v.who.slice(1)) : 'Everyone in ' + d.groupName(+v.who.slice(1));
+    const deny = v.effect === 'deny';
+    if (v.type === 'connection') {
+      if (!v.connection) return 'Pick a connection.';
+      const what = ((v.tool || '').trim() || 'every tool') + ' on ' + d.connName(+v.connection);
+      return deny
+        ? who + ' cannot call ' + what + (v.gateway ? ' through ' + d.gwName(+v.gateway) : ' through any gateway') + '.'
+        : who + ' can call ' + what + (v.gateway ? ', only through ' + d.gwName(+v.gateway) : ', through any gateway they can enter') +
+          '. They also need gateway access, a separate rule, unless they own the connection.';
+    }
+    if (!v.gateway) return 'Pick a gateway.';
+    return deny
+      ? who + ' cannot use ' + d.gwName(+v.gateway) + ' at all.'
+      : who + ' can enter ' + d.gwName(+v.gateway) + '. Connections they don’t own also need a connection use rule.';
+  }
+
+  // ruleDialog adds a rule. pre fills it in: { type, who, gateway, connection, tool, after }.
+  function ruleDialog(pre) {
+    pre = pre || {};
+    const d = S.d, a = d.access;
+    const subjects = d.ws.members.map((m) => ['p' + m.id, (m.name || m.email) + (m.id === d.meId ? ' (you)' : '')])
+      .concat(a.groups.map((g) => ['g' + g.id, 'Group: ' + g.name]));
+    const gw = select('gateway', a.gateways.map((g) => [g.id, g.name + (g.kind === 'personal' ? ' (personal)' : '')]), { placeholder: 'Choose a gateway', value: pre.gateway });
+    const gwLabel = h('span', {}, 'Gateway');
+    gw.id = 'f' + (++seq);
+    const gwField = h('div', { class: 'field' }, h('label', { class: 'field-label', for: gw.id }, gwLabel), gw);
+    const conn = select('connection', a.connections.map((c) => [c.id, c.name]), { placeholder: 'Choose a connection', value: pre.connection });
+    const connField = field('Connection', conn);
+    const tool = input('tool', { placeholder: 'All tools', value: pre.tool || '', maxlength: '200', spellcheck: 'false' });
+    const toolField = field('Tool', tool, { optional: true, hint: 'The exact name the server lists, e.g. ask_question.' });
+    const summary = h('p', { class: 'rule-summary', 'aria-live': 'polite' });
+    const ui = openDialog({
+      title: 'Add an access rule',
+      body: h('div', { class: 'form-grid' },
+        block('Effect', h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Effect' }, segRadio('effect', 'allow', 'Allow', true), segRadio('effect', 'deny', 'Deny', false))),
+        field('Who', select('who', subjects, { placeholder: 'Choose a member or group', required: true, value: pre.who })),
+        h('fieldset', { class: 'choice-list' }, h('legend', { class: 'field-label' }, 'Rule type'),
+          choice('type', 'gateway', 'Gateway access', 'Lets them into a gateway.', pre.type !== 'connection'),
+          choice('type', 'connection', 'Connection use', 'Lets them call a connection’s tools, optionally one tool or only through one gateway.', pre.type === 'connection')),
+        gwField, connField, toolField, summary),
+      submit: 'Add rule',
+      onSubmit: async (v) => {
+        const body = { effect: v.effect === 'deny' ? 'deny' : 'allow', tool: '' };
+        if (v.who[0] === 'p') body.principal_id = +v.who.slice(1); else body.group_id = +v.who.slice(1);
+        if (v.type === 'connection') {
+          body.connection_id = +v.connection;
+          if (v.gateway) body.gateway_id = +v.gateway;
+          body.tool = (v.tool || '').trim();
+        } else {
+          body.gateway_id = +v.gateway;
+        }
+        await api('POST', d.base + '/grants', body);
+        if (pre.after) pre.after();
+        await refresh('Rule added.');
+      },
+    });
+    const sync = () => {
+      const v = Object.fromEntries(new FormData(ui.form).entries());
+      const isConn = v.type === 'connection';
+      connField.hidden = !isConn;
+      toolField.hidden = !isConn;
+      conn.required = isConn;
+      gw.required = !isConn;
+      gwLabel.textContent = isConn ? 'Only through gateway (optional)' : 'Gateway';
+      gw.options[0].textContent = isConn ? 'Any gateway they can enter' : 'Choose a gateway';
+      summary.textContent = describeRule(v);
+    };
+    ui.form.addEventListener('input', sync);
+    ui.form.addEventListener('change', sync);
+    sync();
+  }
+
+  // explainDenial says why a check failed and which rule would fix it. A Go
+  // test checks that every denial reason the policy returns is covered here.
+  function explainDenial(reason, n) {
+    const d = S.d;
+    const add = (rule) => (d.manager ? ' Add ' : ' An owner or admin can add ') + rule + '.';
+    return ({
+      no_gateway_access: 'No rule lets ' + n.who + ' into ' + n.gw + '.' + add('a gateway access rule (Who: ' + n.who + ', Gateway: ' + n.gw + ')'),
+      no_connection_grant: 'No rule lets ' + n.who + ' call ' + n.tool + ' on ' + n.conn + ' through ' + n.gw + '.' + add('a connection use rule (Who: ' + n.who + ', Connection: ' + n.conn + ')'),
+      explicit_deny: 'A deny rule matches this call, and a deny always wins.' + (d.manager ? ' Remove it under Access rules to allow the call.' : ''),
+      connection_not_in_gateway: n.conn + ' is not in ' + n.gw + '.' + (d.manager ? ' Add it to the gateway first.' : ''),
+      personal_connection: n.conn + ' is personal: only its owner can use it, through their own personal gateway.',
+      auditor_cannot_invoke: 'Auditors can see the workspace but cannot call tools.',
+      inactive_principal: 'This member was removed from the workspace.',
+      plan_required: 'This workspace’s plan does not cover gateway calls right now.',
+    })[reason] || '';
+  }
+
+  // fixes offers the one rule or change that would make a denied check pass.
+  function fixes(reason, v) {
+    const d = S.d;
+    if (!d.manager) return [];
+    const pid = v.principal ? +v.principal : d.meId;
+    const recheck = () => { S.check = { v, auto: true }; };
+    const out = [];
+    if (reason === 'no_gateway_access') {
+      out.push(pid
+        ? btn('Allow ' + (v.principal ? d.memberName(pid) : 'me') + ' into ' + d.gwName(+v.gateway), {
+          size: 'sm', ic: 'plus',
+          onclick: (ev) => { recheck(); act(() => api('POST', d.base + '/grants', { effect: 'allow', principal_id: pid, gateway_id: +v.gateway }), 'Gateway access added.', ev.currentTarget); },
+        })
+        : btn('Add gateway access rule', { size: 'sm', ic: 'plus', onclick: () => ruleDialog({ type: 'gateway', gateway: v.gateway, after: recheck }) }));
+    }
+    if (reason === 'no_connection_grant') {
+      out.push(btn('Add connection use rule', { size: 'sm', ic: 'plus', onclick: () => ruleDialog({ type: 'connection', who: pid ? 'p' + pid : '', connection: v.connection, tool: v.tool, after: recheck }) }));
+    }
+    if (reason === 'connection_not_in_gateway') {
+      out.push(btn('Add ' + d.connName(+v.connection) + ' to ' + d.gwName(+v.gateway), {
+        size: 'sm', ic: 'plus',
+        onclick: (ev) => { recheck(); act(() => api('PUT', d.base + '/gateways/' + v.gateway + '/connections/' + v.connection), 'Connection added to the gateway.', ev.currentTarget); },
+      }));
+    }
+    if (reason === 'explicit_deny') out.push(linkBtn('Review access rules', link('access', 'rules')));
+    return out;
+  }
+
+  function tabCheck() {
+    const d = S.d, a = d.access;
+    const err = errorBox();
+    const result = h('div', { class: 'result-box', 'aria-live': 'polite' });
+    const who = d.ws.role === 'member' ? null
+      : select('principal', d.ws.members.filter((m) => m.id !== d.meId).map((m) => [m.id, m.name || m.email]), { placeholder: 'Me' });
+    const gw = select('gateway', a.gateways.map((g) => [g.id, g.name]), { placeholder: 'Choose a gateway', required: true });
+    const conn = select('connection', a.connections.map((c) => [c.id, c.name]), { placeholder: 'Choose a connection', required: true });
+    const tool = input('tool', { placeholder: 'e.g. ask_question', required: true, spellcheck: 'false' });
+    const submit = h('button', { type: 'submit', class: 'btn' }, 'Check');
+    const form = h('form', { class: 'form-row' }, who ? field('Who', who) : null, field('Gateway', gw), field('Connection', conn), field('Tool', tool), h('div', { class: 'field field-submit' }, submit));
+    const run = async () => {
+      const v = Object.fromEntries(new FormData(form).entries());
+      v.tool = v.tool.trim();
+      const r = await api('POST', d.base + '/access-preview', { principal_id: +v.principal || 0, gateway_id: +v.gateway, connection_id: +v.connection, tool: v.tool });
+      S.check = { v, auto: false };
+      const n = { who: v.principal ? d.memberName(+v.principal) : 'you', gw: d.gwName(+v.gateway), conn: d.connName(+v.connection), tool: v.tool };
+      if (r.allowed) {
+        result.replaceChildren(h('div', { class: 'alert ok' }, icon('ok'), h('div', {},
+          h('p', {}, h('b', {}, 'Allowed' + (r.require_approval ? ', with approval. ' : '. ')), cap(n.who) + ' can call ' + n.tool + ' on ' + n.conn + ' through ' + n.gw + '.'),
+          h('p', { class: 'muted small' }, 'Reason code: ' + r.reason + '. Nothing was called.'))));
+      } else {
+        const fix = fixes(r.reason, v);
+        result.replaceChildren(h('div', { class: 'alert bad' }, icon('alert'), h('div', {},
+          h('p', {}, h('b', {}, 'Not allowed. '), explainDenial(r.reason, n) || 'This call would be refused.'),
+          h('p', { class: 'muted small' }, 'Reason code: ' + r.reason + '. Nothing was called.'),
+          fix.length ? h('div', { class: 'alert-actions' }, fix) : null)));
+      }
+    };
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      err.clear();
+      try { await busy(submit, run); } catch (e) { result.replaceChildren(); err.show(e.message); }
+    });
+    if (S.check) {
+      const v = S.check.v;
+      if (who && v.principal) who.value = v.principal;
+      gw.value = v.gateway;
+      conn.value = v.connection;
+      tool.value = v.tool;
+      if (S.check.auto) {
+        S.check.auto = false;
+        setTimeout(() => form.requestSubmit(), 0);
+      }
+    }
+    if (!a.gateways.length || !a.connections.length) {
+      return card({ title: 'Check access', body: empty('shield', 'Nothing to check yet', 'You need at least one gateway and one connection.', null) });
+    }
+    return card({ title: 'Check access', desc: 'See whether a call would be allowed, and why. Nothing is called.', body: cardBody(form, err.el, result) });
+  }
+
+  /* ---------- Clients ---------- */
+
+  function pageClients() {
+    const d = S.d;
+    const now = Date.now();
+    const tokenRows = d.tokens.map((t) => {
+      const expired = new Date(t.expires_at).getTime() < now;
+      const mine = d.manager || t.principal_id === d.meId;
+      return [
+        h('div', {}, h('span', { class: 'cell-main' }, t.name), h('span', { class: 'cell-sub' }, 'Created ' + fmtDate(t.created_at))),
+        d.gwName(t.gateway_id), d.memberName(t.principal_id),
+        t.revoked ? pill('Revoked', '', true) : expired ? pill('Expired', 'warn', true) : pill('Active', 'ok', true),
+        h('span', { title: t.last_used_at ? fmtDateTime(t.last_used_at) : null }, ago(t.last_used_at)),
+        fmtDate(t.expires_at),
+        !t.revoked && !expired && mine ? btn('Revoke', {
+          kind: 'danger-ghost', size: 'sm', aria: 'Revoke token ' + t.name,
+          onclick: () => confirmDialog({ title: 'Revoke ' + t.name + '?', text: 'Clients using this token stop working at once. This can’t be undone.', confirm: 'Revoke token', run: () => api('DELETE', d.base + '/tokens/' + t.id), ok: 'Token revoked.' }),
+        }) : null,
+      ];
+    });
+    const appRows = d.apps.map((a) => [
+      h('span', { class: 'who' }, h('span', { class: 'avatar sq' }, icon('apps')), h('span', { class: 'cell-main' }, a.client_name)),
+      d.gwName(a.gateway_id), d.memberName(a.principal_id), fmtDate(a.connected_at),
+      h('span', { title: fmtDateTime(a.last_refresh) }, ago(a.last_refresh)),
+      d.manager || a.principal_id === d.meId ? btn('Revoke', {
+        kind: 'danger-ghost', size: 'sm', aria: 'Revoke ' + a.client_name,
+        onclick: () => confirmDialog({ title: 'Revoke ' + a.client_name + '?', text: 'It loses access at once. To connect it again, someone has to allow it again.', confirm: 'Revoke access', run: () => api('DELETE', d.base + '/apps/' + a.id), ok: 'App access revoked.' }),
+      }) : null,
+    ]);
+    return stack(
+      pageHead('Clients', 'Tokens for Claude Code, Cursor and other clients, and the apps people allowed with OAuth, such as claude.ai.'),
+      card({
+        title: 'Gateway tokens', desc: 'A token acts as the member who created it. Create one from a gateway.',
+        actions: [linkBtn('Go to gateways', link('gateways'), 'secondary')],
+        body: tokenRows.length
+          ? dtable([{ label: 'Token' }, { label: 'Gateway' }, { label: 'Member' }, { label: 'Status' }, { label: 'Last used' }, { label: 'Expires' }, { label: '', cls: 'act' }], tokenRows, 'Gateway tokens')
+          : empty('key', 'No tokens yet', 'Create a token from a gateway to connect Claude Code, Cursor or another client that sends a header.'),
+      }),
+      card({
+        title: 'Connected apps', desc: 'Apps such as claude.ai that someone allowed with OAuth. Revoking one ends its access at once.',
+        body: appRows.length
+          ? dtable([{ label: 'App' }, { label: 'Gateway' }, { label: 'Member' }, { label: 'Connected' }, { label: 'Last refresh' }, { label: '', cls: 'act' }], appRows, 'Connected apps')
+          : empty('apps', 'No connected apps', 'Add a gateway’s MCP URL as a custom connector in claude.ai; it shows up here after you click Allow.'),
+      }));
+  }
+
+  /* ---------- Usage ---------- */
+
+  function pageUsage() {
+    const d = S.d;
+    const rows = [...d.usage].sort((x, y) => y.day.localeCompare(x.day) || y.calls - x.calls);
+    const sum = (f) => rows.reduce((n, u) => n + (f(u) ? u.calls : 0), 0);
+    const period = select('days', [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days']], { value: String(d.days) });
+    period.setAttribute('aria-label', 'Period');
+    period.classList.add('auto');
+    period.addEventListener('change', async () => {
+      period.disabled = true;
+      try {
+        const u = await api('GET', d.base + '/usage?days=' + period.value);
+        d.days = +period.value;
+        d.usage = u.rows || [];
+        render(false);
+      } catch (e) {
+        period.disabled = false;
+        toast(e.message, 'bad');
+      }
+    });
+    const stat = (label, value, sub) => h('div', { class: 'card stat' }, h('div', { class: 'stat-label' }, label), h('div', { class: 'stat-value' }, value), h('div', { class: 'stat-sub' }, sub));
+    const total = sum(() => true);
+    return stack(
+      pageHead('Usage', 'Calls through your gateways. Estimated tokens measure MCP payload size (bytes ÷ 4), not a model provider’s bill.', [period]),
+      h('div', { class: 'stat-grid' },
+        stat('Calls', fmtNum(total), 'last ' + d.days + ' days'),
+        stat('Succeeded', fmtNum(sum((u) => u.state === 'succeeded')), total ? Math.round((100 * sum((u) => u.state === 'succeeded')) / total) + '% of calls' : '—'),
+        stat('Denied or failed', fmtNum(sum((u) => u.state === 'denied' || u.state === 'failed')), 'denied by a rule, or the server failed'),
+        stat('Est. tokens', fmtNum(rows.reduce((n, u) => n + u.est_tokens, 0)), 'MCP payload, not a bill')),
+      card({
+        title: 'By day, member and tool',
+        body: rows.length
+          ? dtable([{ label: 'Day' }, { label: 'Tool' }, { label: 'Member' }, { label: 'Outcome' }, { label: 'Calls', cls: 'num' }, { label: 'Est. tokens', cls: 'num' }],
+            rows.map((u) => [fmtDay(u.day), h('div', {}, h('span', { class: 'mono cell-main' }, u.tool), h('span', { class: 'cell-sub' }, d.connName(u.connection_id))),
+              d.memberName(u.principal_id), outcome(u.state), fmtNum(u.calls), fmtNum(u.est_tokens)]), 'Usage')
+          : empty('chart', 'No calls in this period', 'Calls through your gateways appear here as they happen.'),
+      }));
+  }
+
+  /* ---------- Settings ---------- */
+
+  function pageSettings() {
+    const d = S.d, p = d.ws.plan;
+    return stack(
+      pageHead('Settings', 'This workspace and its plan.'),
+      card({
+        title: 'Workspace',
+        body: cardBody(h('dl', { class: 'kv-rows' },
+          kvRow('Name', h('span', {}, d.ws.name)),
+          kvRow('Workspace ID', copyField(d.ws.id, 'workspace ID')),
+          kvRow('Your role', h('span', {}, pill(cap(d.ws.role), 'accent'))))),
+      }),
+      card({
+        title: 'Plan',
+        body: cardBody(h('dl', { class: 'kv-rows' },
+          kvRow('Status', h('span', {}, pill(planTitle(p), planKind(p), true))),
+          p.state === 'trial' ? kvRow('Trial ends', h('span', {}, fmtDate(p.trial_ends_at) + ' (' + plural(daysLeft(p.trial_ends_at), 'day') + ' left)')) : null,
+          kvRow('Seats', h('div', {}, h('span', {}, p.seats_used + ' of ' + p.seat_limit + ' used'), meter(p.seats_used, p.seat_limit))),
+          kvRow('After the trial', h('span', {}, money(p.monthly_price_cents) + ' a month for your current members')))),
+        foot: h('span', {}, 'Free for 30 days for up to 10 members. After that, US$5 a month for every 10 members.'),
+      }));
+  }
+
+  /* ---------- Invitations ---------- */
 
   // /invite#token: accept after sign-in. The token rides in the fragment,
   // which the browser never sends to the server; it is kept in
@@ -318,22 +1206,37 @@
     }
     let token = fromHash;
     try { token = token || sessionStorage.getItem('mcpkg-invite') || ''; } catch (e) { /* ignore */ }
-    if (!token) { app.replaceChildren(h('div', { class: 'callout bad' }, 'This invite link is incomplete.')); return; }
-    const me = await fetch('/api/v1/me', { credentials: 'same-origin' });
-    if (me.status === 401) {
-      app.replaceChildren(h('h1', {}, 'You are invited'), h('p', {}, 'Sign in to join the workspace.'),
-        h('a', { class: 'btn', href: '/signin?next=/invite' }, 'Sign in'));
+    const view = (title, sub, ...rest) => app.replaceChildren(h('span', { class: 'auth-mark', 'aria-hidden': 'true' }, '{}'),
+      h('h1', {}, title), sub ? h('p', { class: 'auth-sub' }, sub) : null, rest);
+    if (!token) {
+      view('This invite link is incomplete', 'Ask the person who invited you for a new link.', h('a', { class: 'btn secondary lg block', href: '/console' }, 'Go to your dashboard'));
       return;
     }
+    let me;
+    try {
+      me = await fetch('/api/v1/me', { credentials: 'same-origin' });
+    } catch (e) {
+      view('Couldn’t open the invitation', 'Check your connection, then reload this page.');
+      return;
+    }
+    if (me.status === 401) {
+      view('You’re invited', 'Sign in to join the workspace. Your invitation waits while you do.', h('a', { class: 'btn lg block', href: '/signin?next=/invite' }, 'Sign in to accept'));
+      return;
+    }
+    view('Joining the workspace…', 'One moment.');
     try {
       const r = await api('POST', '/invites/accept', { token });
       try { sessionStorage.removeItem('mcpkg-invite'); } catch (e) { /* ignore */ }
-      location.href = '/console#' + r.workspace;
+      location.href = '/console#' + encodeURIComponent(r.workspace);
     } catch (e) {
-      app.replaceChildren(h('div', { class: 'callout bad' }, e.message));
+      view('Couldn’t join the workspace', null, h('div', { class: 'alert bad', role: 'alert' }, icon('alert'), h('p', {}, e.message)),
+        h('a', { class: 'btn secondary lg block', href: '/console' }, 'Go to your dashboard'));
     }
   }
 
   if (app.dataset.page === 'invite') acceptInvite();
-  else { window.addEventListener('hashchange', route); route(); }
+  else {
+    window.addEventListener('hashchange', route);
+    route();
+  }
 })();

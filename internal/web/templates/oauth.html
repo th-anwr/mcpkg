@@ -1,19 +1,30 @@
 {{define "content"}}
-<div class="narrow">
-{{with .OAuth}}
-  {{if .Error}}
-  <h1>Can't connect this app</h1>
-  <div class="callout bad">{{.Error}}</div>
-  {{else}}
-  <h1>Allow access?</h1>
-  <p class="lede"><b>{{.ClientName}}</b> wants to use the gateway <b>{{.GatewayName}}</b> in <b>{{.WorkspaceName}}</b> as you{{with .AccountName}} ({{.}}){{end}}.</p>
-  <p class="muted">It can call only the tools you are allowed to use through this gateway, and each call is recorded under your name. The app's access lasts until it's revoked or you lose access to the gateway.</p>
-  <form method="post" action="/oauth/authorize" class="inline-form">
-    {{range $k, $v := .Params}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
-    <button type="submit" class="btn" name="decision" value="approve">Allow</button>
-    <button type="submit" class="btn-small" name="decision" value="deny">Deny</button>
-  </form>
+<div class="auth single">
+  <section class="auth-card" aria-labelledby="consent-title">
+  {{with .OAuth}}
+    <span class="auth-mark" aria-hidden="true">{}</span>
+    {{if .Error}}
+    <h1 id="consent-title">Can't connect this app</h1>
+    <div class="alert bad" role="alert"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg><p>{{.Error}}</p></div>
+    <a class="btn secondary lg block" href="/console">Go to your dashboard</a>
+    {{else}}
+    <h1 id="consent-title">Allow {{.ClientName}}?</h1>
+    <p class="auth-sub"><b>{{.ClientName}}</b> wants to use a gateway in your workspace as you{{with .AccountName}} ({{.}}){{end}}.</p>
+    <dl class="consent-facts">
+      <div><dt>App</dt><dd>{{.ClientName}}</dd></div>
+      <div><dt>Gateway</dt><dd>{{.GatewayName}}</dd></div>
+      <div><dt>Workspace</dt><dd>{{.WorkspaceName}}</dd></div>
+    </dl>
+    <p class="muted small">It can call only the tools you are allowed to use through this gateway, and each call is recorded under your name. Access lasts until it's revoked or you lose access to the gateway.</p>
+    <form method="post" action="/oauth/authorize">
+      {{range $k, $v := .Params}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+      <div class="consent-actions">
+        <button type="submit" class="btn secondary lg" name="decision" value="deny">Deny</button>
+        <button type="submit" class="btn lg" name="decision" value="approve">Allow</button>
+      </div>
+    </form>
+    {{end}}
   {{end}}
-{{end}}
+  </section>
 </div>
 {{end}}

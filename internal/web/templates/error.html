@@ -1,7 +1,8 @@
 {{define "content"}}
 <div class="narrow empty-state">
+  {{if .Status}}<p class="err-code">{{.Status}}</p>{{end}}
   <h1>{{.Title}}</h1>
   <p>{{.Error}}</p>
-  <p><a href="/search">Browse all servers</a> or <a href="/">go home</a>.</p>
+  <p class="err-actions"><a class="btn" href="/search">Browse servers</a><a class="btn secondary" href="/">Go home</a></p>
 </div>
 {{end}}

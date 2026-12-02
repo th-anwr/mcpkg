@@ -1,14 +1,24 @@
 {{define "content"}}
-<div class="narrow">
-  <h1>Your account</h1>
-  {{with .Account}}
-  <dl class="kv">
-    <dt>Name</dt><dd>{{.Name}}</dd>
-    <dt>Signed in with</dt><dd>{{if eq .IDP "github"}}GitHub{{else if eq .IDP "google"}}Google{{else}}{{.IDP}}{{end}}</dd>
-    <dt>Email</dt><dd>{{if .Email}}{{.Email}}{{else}}<span class="muted">none shared, or not verified</span>{{end}}</dd>
-  </dl>
-  {{end}}
-  <p><a class="btn" href="/console">Open your workspaces</a></p>
-  <form method="post" action="/signout"><button type="submit" class="btn">Sign out</button></form>
+<div class="auth single">
+  <section class="auth-card" aria-labelledby="account-title">
+    <h1 id="account-title">Your account</h1>
+    {{with .Account}}
+    <div class="account-head">
+      <span class="avatar lg" aria-hidden="true">{{initial .Name}}</span>
+      <div>
+        <div class="cell-main">{{.Name}}</div>
+        <div class="cell-sub">Signed in with {{if eq .IDP "github"}}GitHub{{else if eq .IDP "google"}}Google{{else}}{{.IDP}}{{end}}</div>
+      </div>
+    </div>
+    <dl class="consent-facts">
+      <div><dt>Email</dt><dd>{{if .Email}}{{.Email}}{{else}}<span class="muted">Not shared, or not verified</span>{{end}}</dd></div>
+    </dl>
+    {{end}}
+    <div class="auth-providers">
+      <a class="btn lg block" href="/console">Open your dashboard</a>
+      <form method="post" action="/signout"><button type="submit" class="btn secondary lg block">Sign out</button></form>
+    </div>
+    <p class="auth-fine">What we keep and why: <a href="/privacy">privacy policy</a>.</p>
+  </section>
 </div>
 {{end}}

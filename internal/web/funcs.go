@@ -22,6 +22,13 @@ func funcs() template.FuncMap {
 		"stale": func(t *time.Time) bool { return t != nil && time.Since(*t) > StaleAfter },
 		// static is a static file's versioned URL.
 		"static": staticURL,
+		// initial is the first letter of a name, for avatars.
+		"initial": func(name string) string {
+			for _, r := range strings.TrimSpace(name) {
+				return strings.ToUpper(string(r))
+			}
+			return "?"
+		},
 		// rawText shows a benchmark's raw JSON as indented text ([]byte would print as numbers).
 		"rawText": func(b json.RawMessage) string {
 			var out bytes.Buffer

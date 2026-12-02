@@ -1,7 +1,17 @@
 {{define "content"}}
-<div class="console">
-  <div id="app" data-page="console"><p class="muted">Loading your workspaces…</p></div>
-  <noscript><div class="callout bad">The console needs JavaScript. The same actions are available from the JSON API under /api/v1/.</div></noscript>
+<div class="app" id="app" data-page="console">
+  <aside class="sidebar" id="sidebar" aria-label="Workspace">
+    <span class="skel skel-switch"></span>
+    <span class="skel skel-nav"></span>
+  </aside>
+  <main id="main" class="app-main" tabindex="-1">
+    <div class="app-inner loading-page" aria-busy="true">
+      <span class="skel skel-title"></span>
+      <span class="skel skel-line"></span>
+      <span class="skel skel-card"></span>
+    </div>
+    <noscript><div class="alert bad"><p>The dashboard needs JavaScript. The same actions are available from the JSON API under /api/v1/.</p></div></noscript>
+  </main>
 </div>
 <script src="{{static "console.js"}}" defer></script>
 {{end}}
