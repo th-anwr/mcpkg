@@ -70,7 +70,7 @@ func (s *Smoke) one(ctx context.Context, t *model.Tool) pipeline.Result {
 		wait, ok := turns.take(site, time.Now(), s.remoteGap())
 		if !ok {
 			// Other checks to this site come first: give the slot back.
-			return pipeline.Result{Err: &queue.ErrRateLimited{Until: s.D.now().Add(wait + jitter(5 * time.Minute))}}
+			return pipeline.Result{Err: &queue.ErrRateLimited{Until: s.D.now().Add(wait + jitter(5*time.Minute))}}
 		}
 		if wait > 0 {
 			select {
@@ -98,7 +98,7 @@ func (s *Smoke) one(ctx context.Context, t *model.Tool) pipeline.Result {
 			turns.backOff(site, time.Now(), siteBackoff)
 			if turns.limited(t.ID) <= maxRateLimitRetries {
 				return pipeline.Result{Err: fmt.Errorf("%s rate-limited the check: %w", site,
-					&queue.ErrRateLimited{Until: s.D.now().Add(rateLimitRetry + jitter(5 * time.Minute))})}
+					&queue.ErrRateLimited{Until: s.D.now().Add(rateLimitRetry + jitter(5*time.Minute))})}
 			}
 			sm.Status, sm.SkipReason = "skipped", "the host kept rate-limiting our checks"
 		}
