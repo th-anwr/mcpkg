@@ -1,4 +1,5 @@
-// Progressive enhancement only: tabs and copy buttons. Pages work without JS.
+// Progressive enhancement only: tabs, copy buttons and README table widths.
+// Pages work without JS.
 (function () {
   var root = document.documentElement;
   root.classList.add("js");
@@ -18,6 +19,12 @@
         });
       });
     });
+  });
+
+  // README tables: cells holding a sentence keep a readable width, so a wide
+  // table scrolls inside its box instead of squeezing that column.
+  document.querySelectorAll(".markdown .table-wrap td").forEach(function (td) {
+    if ((td.textContent || "").trim().length > 40) td.classList.add("prose");
   });
 
   document.querySelectorAll("[data-copy]").forEach(function (btn) {

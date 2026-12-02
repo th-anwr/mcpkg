@@ -16,6 +16,9 @@
   const sentence = (s) => {
     s = String(s || '').trim();
     if (!s) return 'Something went wrong.';
+    const words = { endpoint_url: 'endpoint URL', header_name: 'header name', principal_id: 'member', group_id: 'group',
+      gateway_id: 'gateway', connection_id: 'connection', tool_mode: 'tool listing' };
+    s = s.replace(/\b[a-z]+_[a-z_]+\b/g, (w) => words[w] || w);
     s = s[0].toUpperCase() + s.slice(1);
     return /[.!?]$/.test(s) ? s : s + '.';
   };
@@ -124,6 +127,7 @@
     if (min < 43200) return plural(Math.round(min / 1440), 'day') + ' ago';
     return fmtDate(s);
   }
+  const providerName = (p) => ({ github: 'GitHub', google: 'Google' })[p] || cap(p);
   const planTitle = (p) => (p.state === 'trial' ? 'Free trial' : p.state === 'active' ? 'Active' : 'Lapsed');
   const planKind = (p) => (p.state === 'trial' ? 'accent' : p.state === 'active' ? 'ok' : 'bad');
 
@@ -441,7 +445,7 @@
     const out = h('form', { method: 'post', action: '/signout' },
       h('button', { type: 'submit', class: 'icon-btn', 'aria-label': 'Sign out', title: 'Sign out' }, icon('logout')));
     return h('div', { class: 'sb-account' }, h('span', { class: 'avatar' }, initial(a.name || a.email)),
-      h('div', { class: 'who-meta' }, h('b', {}, a.name || a.email || 'You'), h('span', {}, a.email || cap(a.provider))), out);
+      h('div', { class: 'who-meta' }, h('b', {}, a.name || a.email || 'You'), h('span', {}, a.email || providerName(a.provider))), out);
   }
 
   function renderSidebar(page) {
@@ -500,7 +504,7 @@
         h('div', { class: 'ws-card-meta' }, pill(planTitle(w.plan), planKind(w.plan)), pill(w.plan.seats_used + ' of ' + w.plan.seat_limit + ' seats')))))
       : card({ body: empty('workspace', 'Create your first workspace', 'A workspace holds your connections, gateways, members and rules. Free for 30 days for up to 10 members; after that, US$5 a month for every 10 members.', btn('New workspace', { ic: 'plus', onclick: newWorkspaceDialog })) });
     main().replaceChildren(h('div', { class: 'app-inner' }, stack(
-      pageHead('Workspaces', 'Signed in as ' + (S.me.account.name || S.me.account.email) + ' with ' + cap(S.me.account.provider) + '.', list.length ? [create] : []), body)));
+      pageHead('Workspaces', 'Signed in as ' + (S.me.account.name || S.me.account.email) + ' with ' + providerName(S.me.account.provider) + '.', list.length ? [create] : []), body)));
   }
 
   function newWorkspaceDialog() {
@@ -587,17 +591,16 @@
     const usageCard = card({
       title: 'Recent calls', desc: 'Per day, member and tool.', actions: recent.length ? [linkBtn('View usage', link('usage'), 'ghost', 'chevronRight')] : [],
       body: recent.length
-        ? dtable([{ label: 'Tool' }, { label: 'Member' }, { label: 'Outcome' }, { label: 'Calls', cls: 'num' }],
-          recent.map((u) => [toolCell(u), d.memberName(u.principal_id), outcome(u.state), fmtNum(u.calls)]))
+        ? dtable([{ label: 'Tool', cls: 'wrap' }, { label: 'Outcome' }, { label: 'Calls', cls: 'num' }],
+          recent.map((u) => [h('div', {}, h('span', { class: 'mono cell-main' }, u.tool),
+            h('span', { class: 'cell-sub' }, d.memberName(u.principal_id) + ' · ' + d.connName(u.connection_id) + ' · ' + fmtDay(u.day))),
+          outcome(u.state), fmtNum(u.calls)]))
         : empty('activity', 'No calls yet', 'Calls through your gateways appear here as they happen.'),
     });
     out.push(h('div', { class: 'grid-2' }, gwCard, usageCard));
     return stack(out);
   }
 
-  function toolCell(u) {
-    return h('div', {}, h('span', { class: 'mono cell-main' }, u.tool), h('span', { class: 'cell-sub' }, S.d.connName(u.connection_id) + ' · ' + fmtDay(u.day)));
-  }
   function outcome(state) {
     const map = {
       succeeded: ['Succeeded', 'ok'], failed: ['Failed', 'bad'], denied: ['Denied', 'warn'],
@@ -739,7 +742,7 @@
       submit: 'Create gateway',
       onSubmit: async (v, ui) => {
         const g = await api('POST', d.base + '/gateways', { name: v.name.trim(), kind: v.kind });
-        await refresh('Gateway created.');
+        await refresh(); // the dialog itself shows the result
         const extra = [];
         if (g.kind === 'shared' && S.d.manager && S.d.meId) {
           extra.push(btn('Give myself access', {
@@ -770,7 +773,7 @@
       submit: 'Create token',
       onSubmit: async (v, ui) => {
         const t = await api('POST', S.d.base + '/gateways/' + g.id + '/tokens', { name: v.name.trim() || 'client' });
-        await refresh('Token created.');
+        await refresh(); // the dialog itself shows the result
         ui.show(h('div', { class: 'form-grid' },
           h('div', { class: 'alert warn' }, icon('lock'), h('p', {}, 'Copy the token now. It is shown only once; if you lose it, revoke it and create a new one.')),
           block('Token', copyField(t.token, 'token')),
@@ -834,7 +837,7 @@
       submit: 'Create invite link',
       onSubmit: async (v, ui) => {
         const inv = await api('POST', d.base + '/invites', { role: v.role });
-        await refresh('Invite link created.');
+        await refresh(); // the dialog itself shows the result
         ui.show(h('div', { class: 'form-grid' },
           h('div', { class: 'alert warn' }, icon('lock'), h('p', {}, 'Copy the link now: it is shown only once. Anyone with it can join as ' + v.role + ' until it is used or expires.')),
           copyField(inv.url, 'invite link')));
