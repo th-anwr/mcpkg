@@ -38,6 +38,22 @@
   --topbar-h: 60px;
   --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  /* Brand gradient and ambient glow. Gradient text uses darker stops so it
+     keeps at least 3:1 against white at heading sizes. */
+  --grad-brand: linear-gradient(90deg, #4f46e5 0%, #7c3aed 35%, #db2777 70%, #ea580c 100%);
+  --grad-text: linear-gradient(90deg, #4f46e5, #7c3aed 40%, #db2777 75%, #ea580c);
+  --grad-btn: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  --grad-btn-hover: linear-gradient(135deg, #4338ca 0%, #6d28d9 100%);
+  --grad-logo: linear-gradient(135deg, #4f46e5 0%, #7c3aed 50%, #db2777 100%);
+  --grad-border: linear-gradient(135deg, rgba(99, 102, 241, .55), rgba(226, 232, 240, .9) 42%, rgba(226, 232, 240, .9) 62%, rgba(236, 72, 153, .45));
+  --glow-a: rgba(99, 102, 241, .20);
+  --glow-b: rgba(236, 72, 153, .14);
+  --glow-c: rgba(249, 115, 22, .10);
+  --btn-shadow: 0 6px 18px -8px rgba(91, 33, 182, .6);
+  --hue-indigo: #4f46e5; --hue-indigo-bg: rgba(99, 102, 241, .12);
+  --hue-violet: #7c3aed; --hue-violet-bg: rgba(139, 92, 246, .12);
+  --hue-pink: #db2777;   --hue-pink-bg: rgba(236, 72, 153, .12);
+  --hue-orange: #c2410c; --hue-orange-bg: rgba(249, 115, 22, .13);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -52,6 +68,14 @@
     --code-bg: #0e1626; --overlay: rgba(2, 6, 16, .66);
     --shadow-xs: none; --shadow: none; --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, .65);
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238592a9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    --grad-text: linear-gradient(90deg, #a5b4fc, #c4b5fd 40%, #f9a8d4 75%, #fdba74);
+    --grad-border: linear-gradient(135deg, rgba(129, 140, 248, .6), rgba(34, 47, 72, .95) 42%, rgba(34, 47, 72, .95) 62%, rgba(236, 72, 153, .5));
+    --glow-a: rgba(99, 102, 241, .34); --glow-b: rgba(217, 70, 239, .24); --glow-c: rgba(249, 115, 22, .15);
+    --btn-shadow: 0 8px 24px -8px rgba(139, 92, 246, .7);
+    --hue-indigo: #a5b4fc; --hue-indigo-bg: rgba(129, 140, 248, .16);
+    --hue-violet: #c4b5fd; --hue-violet-bg: rgba(167, 139, 250, .16);
+    --hue-pink: #f9a8d4;   --hue-pink-bg: rgba(244, 114, 182, .16);
+    --hue-orange: #fdba74; --hue-orange-bg: rgba(251, 146, 60, .16);
     color-scheme: dark;
   }
 }
@@ -66,6 +90,14 @@
   --code-bg: #0e1626; --overlay: rgba(2, 6, 16, .66);
   --shadow-xs: none; --shadow: none; --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, .65);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238592a9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --grad-text: linear-gradient(90deg, #a5b4fc, #c4b5fd 40%, #f9a8d4 75%, #fdba74);
+  --grad-border: linear-gradient(135deg, rgba(129, 140, 248, .6), rgba(34, 47, 72, .95) 42%, rgba(34, 47, 72, .95) 62%, rgba(236, 72, 153, .5));
+  --glow-a: rgba(99, 102, 241, .34); --glow-b: rgba(217, 70, 239, .24); --glow-c: rgba(249, 115, 22, .15);
+  --btn-shadow: 0 8px 24px -8px rgba(139, 92, 246, .7);
+  --hue-indigo: #a5b4fc; --hue-indigo-bg: rgba(129, 140, 248, .16);
+  --hue-violet: #c4b5fd; --hue-violet-bg: rgba(167, 139, 250, .16);
+  --hue-pink: #f9a8d4;   --hue-pink-bg: rgba(244, 114, 182, .16);
+  --hue-orange: #fdba74; --hue-orange-bg: rgba(251, 146, 60, .16);
   color-scheme: dark;
 }
 
@@ -649,6 +681,59 @@ fieldset.choice-list legend { padding: 0; margin-bottom: 8px; }
 .card-head h2 .pill { margin-left: 4px; }
 .result-box:empty { display: none; }
 .field > .seg { justify-self: start; }
+
+/* Brand ambiance: a gradient strip on top, soft glows behind page tops,
+   gradient primary buttons and accents. Data stays on plain cards. */
+.topbar::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--grad-brand); }
+body:not(.app-page) { position: relative; isolation: isolate; }
+body:not(.app-page)::before {
+  content: ""; position: absolute; z-index: -1; left: 0; right: 0; top: 0; height: 860px; pointer-events: none;
+  background:
+    radial-gradient(55% 60% at 10% 0%, var(--glow-a), transparent 70%),
+    radial-gradient(45% 55% at 90% 4%, var(--glow-b), transparent 70%),
+    radial-gradient(40% 40% at 55% 32%, var(--glow-c), transparent 75%);
+}
+.app-main { background:
+  radial-gradient(900px 300px at 25% -120px, var(--glow-a), transparent 70%),
+  radial-gradient(700px 260px at 95% -100px, var(--glow-b), transparent 70%);
+  background-repeat: no-repeat; }
+.logo-mark, .auth-mark { background: var(--grad-logo); color: #fff; box-shadow: var(--btn-shadow); }
+.btn:not(.secondary):not(.ghost):not(.danger):not(.danger-ghost), .btn-small:not(.secondary):not(.ghost):not(.danger),
+.topsearch button, .hero-search button {
+  background: var(--grad-btn); color: #fff !important; box-shadow: var(--btn-shadow);
+}
+.btn:not(.secondary):not(.ghost):not(.danger):not(.danger-ghost):hover, .btn-small:not(.secondary):not(.ghost):not(.danger):hover,
+.topsearch button:hover, .hero-search button:hover { background: var(--grad-btn-hover); }
+.hero .accent, .grad-text { background: var(--grad-text); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero h1 { font-size: clamp(2.2rem, 5vw, 3.4rem); }
+.hero-search input:focus { box-shadow: 0 0 0 4px var(--ring), 0 18px 48px -18px var(--glow-a); }
+.stats div, .pipeline-strip .step, .install-box, .auth-card, .card.stat {
+  border: 1px solid transparent;
+  background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--grad-border) border-box;
+}
+.stats b { background: var(--grad-text); -webkit-background-clip: text; background-clip: text; color: transparent; width: fit-content; }
+.pipeline-strip .n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: var(--grad-btn); color: #fff; margin-bottom: 4px; }
+.cat-grid a:hover { border-color: transparent; background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--grad-border) border-box; }
+.agents-callout { background: linear-gradient(120deg, color-mix(in srgb, #4f46e5 12%, var(--surface)), color-mix(in srgb, #db2777 9%, var(--surface)) 60%, color-mix(in srgb, #ea580c 10%, var(--surface))); }
+.tabs a.active, .subtabs a[aria-current="page"] { border-bottom: 2px solid; border-image: var(--grad-btn) 1; }
+.footer { border-top: 0; position: relative; }
+.footer::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: var(--grad-brand); opacity: .55; }
+.auth-aside .eyebrow { border-color: transparent; background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--grad-border) border-box; }
+.nav-link { position: relative; }
+.nav-link[aria-current="page"] { background: linear-gradient(90deg, var(--accent-soft), transparent 130%); }
+.nav-link[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 3px; background: var(--grad-btn); }
+.ws-switch .avatar, .ws-card .avatar { background: var(--grad-logo); color: #fff; }
+.meter i { background: var(--grad-brand); }
+.meter.warn i { background: var(--key); }
+.stat-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; flex: none; }
+.stat-icon .icon { width: 16px; height: 16px; color: inherit !important; }
+.hue-indigo { background: var(--hue-indigo-bg); color: var(--hue-indigo); }
+.hue-violet { background: var(--hue-violet-bg); color: var(--hue-violet); }
+.hue-pink { background: var(--hue-pink-bg); color: var(--hue-pink); }
+.hue-orange { background: var(--hue-orange-bg); color: var(--hue-orange); }
+.auth-points .point-icon.hue-indigo { background: var(--hue-indigo-bg); color: var(--hue-indigo); }
+.auth-points .point-icon.hue-pink { background: var(--hue-pink-bg); color: var(--hue-pink); }
+.auth-points .point-icon.hue-orange { background: var(--hue-orange-bg); color: var(--hue-orange); }
 
 /* Responsive */
 @media (max-width: 1100px) {

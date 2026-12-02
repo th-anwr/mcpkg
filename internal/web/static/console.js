@@ -570,13 +570,14 @@
         }));
       }
     }
-    const stat = (ic, label, value, sub) => h('div', { class: 'card stat' }, h('div', { class: 'stat-label' }, icon(ic), label),
+    const stat = (ic, hue, label, value, sub) => h('div', { class: 'card stat' },
+      h('div', { class: 'stat-label' }, h('span', { class: 'stat-icon hue-' + hue }, icon(ic)), label),
       h('div', { class: 'stat-value' }, String(value)), h('div', { class: 'stat-sub' }, sub));
     out.push(h('div', { class: 'stat-grid' },
-      stat('plug', 'Connections', ready + ' / ' + a.connections.length, 'ready to use'),
-      stat('gateway', 'Gateways', a.gateways.length, shared + ' shared · ' + (a.gateways.length - shared) + ' personal'),
-      stat('users', 'Members', p.seats_used + ' / ' + p.seat_limit, 'seats used'),
-      stat('activity', 'Calls', fmtNum(calls), 'last ' + d.days + ' days · ~' + fmtNum(est) + ' tokens')));
+      stat('plug', 'indigo', 'Connections', ready + ' / ' + a.connections.length, 'ready to use'),
+      stat('gateway', 'violet', 'Gateways', a.gateways.length, shared + ' shared · ' + (a.gateways.length - shared) + ' personal'),
+      stat('users', 'pink', 'Members', p.seats_used + ' / ' + p.seat_limit, 'seats used'),
+      stat('activity', 'orange', 'Calls', fmtNum(calls), 'last ' + d.days + ' days · ~' + fmtNum(est) + ' tokens')));
 
     const gws = a.gateways;
     const gwCard = card({
@@ -1153,15 +1154,17 @@
         toast(e.message, 'bad');
       }
     });
-    const stat = (label, value, sub) => h('div', { class: 'card stat' }, h('div', { class: 'stat-label' }, label), h('div', { class: 'stat-value' }, value), h('div', { class: 'stat-sub' }, sub));
+    const stat = (ic, hue, label, value, sub) => h('div', { class: 'card stat' },
+      h('div', { class: 'stat-label' }, h('span', { class: 'stat-icon hue-' + hue }, icon(ic)), label),
+      h('div', { class: 'stat-value' }, value), h('div', { class: 'stat-sub' }, sub));
     const total = sum(() => true);
     return stack(
       pageHead('Usage', 'Calls through your gateways. Estimated tokens measure MCP payload size (bytes ÷ 4), not a model provider’s bill.', [period]),
       h('div', { class: 'stat-grid' },
-        stat('Calls', fmtNum(total), 'last ' + d.days + ' days'),
-        stat('Succeeded', fmtNum(sum((u) => u.state === 'succeeded')), total ? Math.round((100 * sum((u) => u.state === 'succeeded')) / total) + '% of calls' : '—'),
-        stat('Denied or failed', fmtNum(sum((u) => u.state === 'denied' || u.state === 'failed')), 'denied by a rule, or the server failed'),
-        stat('Est. tokens', fmtNum(rows.reduce((n, u) => n + u.est_tokens, 0)), 'MCP payload, not a bill')),
+        stat('activity', 'indigo', 'Calls', fmtNum(total), 'last ' + d.days + ' days'),
+        stat('ok', 'violet', 'Succeeded', fmtNum(sum((u) => u.state === 'succeeded')), total ? Math.round((100 * sum((u) => u.state === 'succeeded')) / total) + '% of calls' : '—'),
+        stat('alert', 'pink', 'Denied or failed', fmtNum(sum((u) => u.state === 'denied' || u.state === 'failed')), 'denied by a rule, or the server failed'),
+        stat('chart', 'orange', 'Est. tokens', fmtNum(rows.reduce((n, u) => n + u.est_tokens, 0)), 'MCP payload, not a bill')),
       card({
         title: 'By day, member and tool',
         body: rows.length
