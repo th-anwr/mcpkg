@@ -23,6 +23,8 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-12-01 17:16 | `v0.1.9` (`e70a15b`) | core only, from `.wt/gateway` (same `.env`, v0.1.9 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Management API under /api/v1/ (workspaces, invites, groups, connections, gateways, grants, access preview); row-level security on 10 tables. |
 | 2026-12-01 19:01–19:04 | `v0.1.10` (`fb45b17`) | the 3 workers only, one at a time, from `.wt/workers` (worker `.env`, v0.1.10 images, no sign-in secrets); core stays on `v0.1.9` | Windows 11, Git Bash | Up. 4 smoke slots and 1 security slot per worker (was 2 and 2); restart-safe idle guard installed first. |
 | 2026-12-02 06:25 | `v0.1.11` (`0a030a1`) | core only, from `.wt/gateway` (its `.env` now holds `CUSTODY_KEY`); workers stay on `v0.1.10` | Windows 11, Git Bash | Up after one retry (N39). Gateway call path, MCP OAuth, console, discovery mode, rate limits, N37/N38 fixes; migrations 007–009. |
+| 2026-12-02 20:22 | `v0.1.13` (`dcfdc72`) | core only, from `.wt/gateway`; no workers running | Windows 11, Git Bash | Up, but the home page and `/api/stats` answered 500 (N40). Site redesign: sidebar dashboard with dialogs, toasts and inline errors; light/dark theme; brand gradient; new sign-in, account and consent pages; README tables scroll. |
+| 2026-12-02 20:40 | `v0.1.14` (`94b6d15`) | core only, from `.wt/gateway` | Windows 11, Git Bash | Up. N40 fixed: home 200 in about 1.2 s, `/api/stats` 200. |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -60,6 +62,7 @@ ok
 | N17 | Medium | Scripts checked out with Windows line endings | Fixed in `8aba0db` |
 | N18 | Low | `python3` is the Microsoft Store alias on Windows | Fixed in `8aba0db` |
 | N19 | Low | Parallel pushes race on `~/.ssh/known_hosts` | Fixed in `8aba0db` |
+| N40 | High | After the v0.1.13 restart the home page and `/api/stats` answered 500: the per-source count in the catalog snapshot read about 2 GB of TOAST and took 44 s on a cold cache, past the snapshot's 30 s timeout | Fixed in `v0.1.14`: counted in the background at most hourly; snapshots use the plain counts (0.3 s) |
 
 ## Open issues
 
@@ -898,3 +901,13 @@ Checked in production:
 - Home page: 15.9 s for a request a few seconds after the restart, while the warm-up was still running; 0.89 s right after.
 
 **Workers.** The 2 spot workers had stopped overnight (they were no longer listed, so AWS didn't say why; most likely spot reclamation). At 06:23Z two new spot workers were launched (owner-approved, about US$0.18/hour). They were deployed with `v0.1.10` and given the restart-safe idle guard plus the 2026-12-06 02:00 UTC hard stop. All 3 workers were running 4 jobs each at 06:28Z. The catalogue was 60% checked (111,247 of 186,446).
+
+### v0.1.13 and v0.1.14 deploys, N40 (2026-12-02 20:22 and 20:40 UTC)
+
+`v0.1.13` shipped the site redesign: a sidebar dashboard (overview with setup checklist, connections, gateways, access with one-click fixes in Check access, clients, usage, settings), dialogs for every create action, toasts for one-click actions and errors under the form that caused them, a light/dark toggle, a brand gradient, redesigned sign-in, account and consent pages, and README tables that scroll inside their own box.
+
+After the restart, the home page and `/api/stats` answered 500 after 31 s. The web log showed `catalog snapshot warm-up failed: canceling statement due to user request`. Timing each part of `Store.Stats` on the box: the filtered counts took 0.33 s, but `SELECT k, count(*) FROM tools, jsonb_object_keys(sources) k GROUP BY k` took 43.7 s. It reads every tool's `sources` document from TOAST (`tools` is 2.6 GB with TOAST, 469 MB without), which no longer fits the 1.8 GB box's page cache. The snapshot gives up after 30 s, and the restart had dropped the snapshot built earlier from a warm cache, so any restart would have hit this. Each failed home request also re-ran the 44 s scan.
+
+Fix (`94b6d15`, `v0.1.14`): `Store.Counts` returns the plain counts and `Store.SourceCounts` the breakdown. The server refreshes the breakdown in the background at most once an hour, with a 5-minute timeout, and snapshots never wait for it (`BySource` in `/api/stats` is null until the first count finishes). Before, the breakdown ran with every snapshot rebuild, up to once a minute. After the deploy: home 200 in about 1.2 s, `/api/stats` 200.
+
+Follow-up worth doing: keep the source names in a small indexed column (or `text[]`) maintained by discovery, so the breakdown doesn't need TOAST at all.
