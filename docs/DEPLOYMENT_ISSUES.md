@@ -898,3 +898,14 @@ Checked in production:
 - Home page: 15.9 s for a request a few seconds after the restart, while the warm-up was still running; 0.89 s right after.
 
 **Workers.** The 2 spot workers had stopped overnight (they were no longer listed, so AWS didn't say why; most likely spot reclamation). At 06:23Z two new spot workers were launched (owner-approved, about US$0.18/hour). They were deployed with `v0.1.10` and given the restart-safe idle guard plus the 2026-12-06 02:00 UTC hard stop. All 3 workers were running 4 jobs each at 06:28Z. The catalogue was 60% checked (111,247 of 186,446).
+
+### N41: most "broken" results came from our checker, not the servers (2026-12-02)
+
+The first full pass ended around 12:00Z on 2026-12-02. Of the 25,861 tools that failed to start, almost all were tested on December 1–2, after the deployment fixes. Two causes were ours:
+
+- **mcp 2.x.** About 6,900 Python servers declare `mcp` without an upper bound. Fresh installs now get version 2 of the Python SDK, which removed `mcp.server.fastmcp`, the low-level `Server` decorators and some exports. Typical errors: "No module named 'mcp.server.fastmcp'" (5,331) and "'Server' object has no attribute 'list_tools'" (960). These servers also break for users who install them today, but they work with `mcp<2`.
+- **Rate limits.** About 1,600 remote servers answered HTTP 429 (Cloudflare error 1015). 1,556 of them are subdomains of one platform, `usefulapi.io`, which every smoke slot called at once.
+
+Separately, 1,432 security scans died on 2026-11-11 with "no space left on device" (N28) and were never retried, and 355 smoke results predate the 2026-11-24 fixes.
+
+**Fix (branch `fix/checker-retries`).** When a Python server fails with one of the mcp 2.x errors, the smoke test installs it again with `mcp<2`. If it then starts, the result records the pin and the install commands use `uvx --with 'mcp<2' …`, with a warning saying why. Remote checks to one site (the last two labels of the host) are spaced 5 s apart on each worker. A 429 pauses that site for 2 minutes and puts the check back in the queue without using an attempt, up to 3 times; after that the tool is marked "skipped" ("the host kept rate-limiting our checks"), not "broken". Once the fix is released, the affected jobs are queued again.

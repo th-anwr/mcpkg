@@ -240,6 +240,10 @@ type Smoke struct {
 	LogTail             string     `json:"logTail,omitempty"`
 	Sandbox             string     `json:"sandbox,omitempty"`
 	CheckedAt           time.Time  `json:"checkedAt"`
+
+	// Pins are extra requirements the server needed to start, such as
+	// "mcp<2" for a Python server written for the mcp 1.x SDK.
+	Pins []string `json:"pins,omitempty"`
 }
 
 // Enrich holds LLM-written text. It never influences scores or install steps.

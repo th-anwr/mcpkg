@@ -118,6 +118,14 @@ func packageMethod(t *model.Tool, idx int, p model.Package, key string, env map[
 		} else {
 			args = []string{spec}
 		}
+		// Pin what the smoke test needed for this package to start (mcp<2).
+		if t.Smoke != nil && t.Smoke.Method == "pypi" && t.Smoke.Package == p.Identifier && len(t.Smoke.Pins) > 0 {
+			var with []string
+			for _, pin := range t.Smoke.Pins {
+				with = append(with, "--with", pin)
+			}
+			args = append(with, args...)
+		}
 		requires = []string{"uv (https://docs.astral.sh/uv/)"}
 	case "oci":
 		cmd = "docker"
@@ -296,6 +304,9 @@ func warnings(t *model.Tool) []string {
 		if t.Smoke != nil && t.Smoke.SkipReason != "" {
 			w = append(w, "Not smoke-tested: "+t.Smoke.SkipReason+".")
 		}
+	}
+	if t.Smoke != nil && len(t.Smoke.Pins) > 0 {
+		w = append(w, "Starts only with "+strings.Join(t.Smoke.Pins, ", ")+" (written for an older SDK); the install commands pin it.")
 	}
 	if t.Status == "unmaintained" {
 		w = append(w, "The repository is archived or inactive.")

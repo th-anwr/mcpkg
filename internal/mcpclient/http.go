@@ -99,6 +99,13 @@ type statusError struct {
 
 func (e *statusError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.code, e.body) }
 
+// RateLimited reports whether a host refused a request because of how often
+// it is called: HTTP 429, or Cloudflare's "Error 1015" page.
+func RateLimited(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && (se.code == http.StatusTooManyRequests || strings.Contains(se.body, "Error 1015"))
+}
+
 // ---- Streamable HTTP ----
 
 type streamable struct {

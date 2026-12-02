@@ -104,3 +104,19 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestPypiPinsFromSmoke(t *testing.T) {
+	tl := &model.Tool{Name: "io.github.foo/demo", Slug: "io.github.foo.demo", Version: "1.0.0", SmokeStatus: "works"}
+	tl.Packages = []model.Package{{RegistryType: "pypi", Identifier: "demo-server", Version: "1.0.0", Transport: model.Transport{Type: "stdio"}}}
+	tl.Smoke = &model.Smoke{Status: "works", Method: "pypi", Package: "demo-server", Pins: []string{"mcp<2"}}
+	m := Build(tl, "https://mcpkg.dev", time.Now())
+	if len(m.Methods) == 0 {
+		t.Fatal("no install method")
+	}
+	if cc := client(m.Methods[0], "claude-code"); !strings.Contains(cc, "-- uvx --with 'mcp<2' demo-server==1.0.0") {
+		t.Errorf("the command should pin mcp<2:\n%s", cc)
+	}
+	if !strings.Contains(strings.Join(m.Warnings, "\n"), "mcp<2") {
+		t.Errorf("the warnings should say why: %v", m.Warnings)
+	}
+}

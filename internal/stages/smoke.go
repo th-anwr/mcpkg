@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mcpkg/mcpkg/internal/launch"
 	"github.com/mcpkg/mcpkg/internal/mcpclient"
 	"github.com/mcpkg/mcpkg/internal/model"
 	"github.com/mcpkg/mcpkg/internal/pipeline"
+	"github.com/mcpkg/mcpkg/internal/queue"
 	"github.com/mcpkg/mcpkg/internal/sandbox"
 	"github.com/mcpkg/mcpkg/internal/scan"
 )
@@ -24,7 +29,11 @@ type Smoke struct {
 	Runner         sandbox.Runner // nil when SANDBOX=off
 	InstallTimeout time.Duration
 	StartTimeout   time.Duration
-	AllowPrivate   bool // tests only: allow remote checks against localhost
+	AllowPrivate   bool          // tests only: allow remote checks against localhost
+	RemoteGap      time.Duration // between checks to one site from this worker; 0 means 5 s
+
+	sitesOnce sync.Once
+	sites     *siteTurns
 }
 
 // Name implements pipeline.Stage.
@@ -56,6 +65,20 @@ func (s *Smoke) one(ctx context.Context, t *model.Tool) pipeline.Result {
 		sm.Status, sm.SkipReason = "skipped", plan.SkipReason
 	case "remote":
 		sm.Command = plan.Remote.URL
+		site := siteOf(plan.Remote.URL)
+		turns := s.turns()
+		wait, ok := turns.take(site, time.Now(), s.remoteGap())
+		if !ok {
+			// Other checks to this site come first: give the slot back.
+			return pipeline.Result{Err: &queue.ErrRateLimited{Until: s.D.now().Add(wait + jitter(5 * time.Minute))}}
+		}
+		if wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return pipeline.Result{Err: &queue.ErrRateLimited{Until: s.D.now().Add(time.Minute)}}
+			}
+		}
 		hctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		client := mcpclient.SafeHTTPClient(40*time.Second, s.AllowPrivate)
 		start := time.Now()
@@ -68,53 +91,49 @@ func (s *Smoke) one(ctx context.Context, t *model.Tool) pipeline.Result {
 		if err != nil {
 			sm.Error = truncate(err.Error(), 500)
 		}
+		if mcpclient.RateLimited(err) {
+			// The host refused because of how often we call, not because the
+			// server is broken (issue N41): pause this site and retry later, a
+			// few times, without using an attempt.
+			turns.backOff(site, time.Now(), siteBackoff)
+			if turns.limited(t.ID) <= maxRateLimitRetries {
+				return pipeline.Result{Err: fmt.Errorf("%s rate-limited the check: %w", site,
+					&queue.ErrRateLimited{Until: s.D.now().Add(rateLimitRetry + jitter(5 * time.Minute))})}
+			}
+			sm.Status, sm.SkipReason = "skipped", "the host kept rate-limiting our checks"
+		}
 	default:
 		if s.Runner == nil {
 			sm.Status, sm.SkipReason = "skipped", "sandbox disabled on this worker"
 			break
 		}
-		sm.Sandbox = s.Runner.Name()
-		sm.Package = plan.Package.Identifier
 		job := sandbox.Job{ID: jobID, Kind: plan.Kind, Package: plan.Package.Identifier, Version: plan.Package.Version,
 			PreferBin: plan.PreferBin, EntryPoints: plan.EntryPoints, Args: plan.Args, Env: plan.Env}
-		defer s.Runner.Cleanup(job)
-		ictx, cancel := context.WithTimeout(ctx, s.installTimeout())
-		start := time.Now()
-		bin, log, err := s.Runner.Install(ictx, job)
-		cancel()
-		sm.InstallMs = time.Since(start).Milliseconds()
+		bin, err := s.sandboxed(ctx, job, sm, t.Slug)
 		if err != nil {
-			if errors.Is(err, sandbox.ErrInfra) {
-				return pipeline.Result{Err: deferIfInfra(err, s.D.now())} // not the tool's fault: retry later
+			return pipeline.Result{Err: err}
+		}
+		// A Python server written for the mcp 1.x SDK stops starting once its
+		// unpinned dependency resolves to mcp 2.x (issue N41). Try once more
+		// with mcp<2; when that works, the result and the install commands say
+		// so.
+		if plan.Kind == "pypi" && sm.Status == "broken" && mcp1Only.MatchString(sm.LogTail) {
+			if dl, ok := ctx.Deadline(); ok && time.Until(dl) < pinRetryMin {
+				notes = append(notes, "smoke: no time left to retry with mcp<2")
+			} else {
+				retry := &model.Smoke{CheckedAt: sm.CheckedAt, Version: sm.Version, Method: sm.Method, Pins: []string{"mcp<2"}}
+				job.ID, job.Extra = job.ID+"-pin", retry.Pins
+				rbin, err := s.sandboxed(ctx, job, retry, t.Slug)
+				if err != nil {
+					return pipeline.Result{Err: err}
+				}
+				if retry.Status == "broken" || retry.Status == "install_failed" {
+					notes = append(notes, "smoke: also fails with mcp<2")
+				} else {
+					sm, bin = retry, rbin
+					notes = append(notes, "smoke: starts only with mcp<2")
+				}
 			}
-			sm.Status, sm.Error, sm.LogTail = "install_failed", truncate(err.Error(), 500), redact(tailString(log, 2000), job.Env)
-			break
-		}
-		sm.Bin = bin
-		proc, err := s.Runner.Start(ctx, job, bin)
-		if err != nil {
-			if errors.Is(err, sandbox.ErrInfra) {
-				return pipeline.Result{Err: deferIfInfra(err, s.D.now())}
-			}
-			sm.Status, sm.Error = "broken", truncate(err.Error(), 500)
-			break
-		}
-		sm.Command = proc.Display
-		hctx, hcancel := context.WithTimeout(ctx, s.startTimeout())
-		start = time.Now()
-		info, herr := mcpclient.HandshakeStdioLog(hctx, proc.Stdin, proc.Stdout,
-			s.D.Log.With("component", "mcpclient", "tool", t.Slug))
-		hcancel()
-		sm.StartupMs = time.Since(start).Milliseconds()
-		proc.Close()
-		stderr := proc.Stderr()
-		s.applyInfo(sm, info)
-		sm.Status, sm.CredentialHint = Classify(info, herr, stderr)
-		if herr != nil {
-			sm.Error = truncate(herr.Error(), 500)
-		}
-		if sm.Status != "works" {
-			sm.LogTail = redact(tailString(stderr, 2000), job.Env)
 		}
 		// Remember the resolved executable so install instructions are exact.
 		if bin != "" && plan.PackageIdx < len(t.Packages) && t.Packages[plan.PackageIdx].Bin != bin {
@@ -143,6 +162,148 @@ func (s *Smoke) applyInfo(sm *model.Smoke, info *mcpclient.Info) {
 	sm.ProtocolVersion, sm.ServerName, sm.ServerVersion = info.ProtocolVersion, info.ServerName, info.ServerVersion
 	sm.Capabilities, sm.Tools = info.Capabilities, info.Tools
 	sm.PromptsCount, sm.ResourcesCount, sm.StdoutPollution = info.PromptsCount, info.ResourcesCount, info.StdoutPollution
+}
+
+// sandboxed installs job's package, starts it with no network and runs the
+// MCP handshake, recording the outcome in sm. It returns the executable when
+// the handshake ran. An error means the worker failed, not the package: the
+// job is retried later without using an attempt.
+func (s *Smoke) sandboxed(ctx context.Context, job sandbox.Job, sm *model.Smoke, slug string) (string, error) {
+	sm.Sandbox = s.Runner.Name()
+	sm.Package = job.Package
+	defer s.Runner.Cleanup(job)
+	ictx, cancel := context.WithTimeout(ctx, s.installTimeout())
+	start := time.Now()
+	bin, log, err := s.Runner.Install(ictx, job)
+	cancel()
+	sm.InstallMs = time.Since(start).Milliseconds()
+	if err != nil {
+		if errors.Is(err, sandbox.ErrInfra) {
+			return "", deferIfInfra(err, s.D.now()) // not the tool's fault: retry later
+		}
+		sm.Status, sm.Error, sm.LogTail = "install_failed", truncate(err.Error(), 500), redact(tailString(log, 2000), job.Env)
+		return "", nil
+	}
+	sm.Bin = bin
+	proc, err := s.Runner.Start(ctx, job, bin)
+	if err != nil {
+		if errors.Is(err, sandbox.ErrInfra) {
+			return "", deferIfInfra(err, s.D.now())
+		}
+		sm.Status, sm.Error = "broken", truncate(err.Error(), 500)
+		return "", nil
+	}
+	sm.Command = proc.Display
+	hctx, hcancel := context.WithTimeout(ctx, s.startTimeout())
+	start = time.Now()
+	info, herr := mcpclient.HandshakeStdioLog(hctx, proc.Stdin, proc.Stdout,
+		s.D.Log.With("component", "mcpclient", "tool", slug))
+	hcancel()
+	sm.StartupMs = time.Since(start).Milliseconds()
+	proc.Close()
+	stderr := proc.Stderr()
+	s.applyInfo(sm, info)
+	sm.Status, sm.CredentialHint = Classify(info, herr, stderr)
+	if herr != nil {
+		sm.Error = truncate(herr.Error(), 500)
+	}
+	if sm.Status != "works" {
+		sm.LogTail = redact(tailString(stderr, 2000), job.Env)
+	}
+	return bin, nil
+}
+
+const (
+	defaultRemoteGap    = 5 * time.Second  // between checks to one site, per worker
+	maxSiteWait         = 15 * time.Second // a longer wait gives the slot back
+	siteBackoff         = 2 * time.Minute  // pause for a site after it rate-limits us
+	rateLimitRetry      = 15 * time.Minute
+	maxRateLimitRetries = 3
+	pinRetryMin         = 90 * time.Second // time left that a retry with mcp<2 needs
+)
+
+// mcp1Only matches how a Python server written for the mcp 1.x SDK fails to
+// start against mcp 2.x: FastMCP moved, and the low-level Server decorators
+// and some exports went away.
+var mcp1Only = regexp.MustCompile(`No module named 'mcp\.server\.fastmcp|cannot import name '\w+' from 'mcp[.']|'Server' object has no attribute 'list_\w+'`)
+
+func (s *Smoke) remoteGap() time.Duration {
+	if s.RemoteGap > 0 {
+		return s.RemoteGap
+	}
+	return defaultRemoteGap
+}
+
+func (s *Smoke) turns() *siteTurns {
+	s.sitesOnce.Do(func() { s.sites = &siteTurns{next: map[string]time.Time{}, limits: map[int64]int{}} })
+	return s.sites
+}
+
+// siteTurns spaces out one worker's remote checks to each site, so a platform
+// that hosts many servers is not called by every slot at once.
+type siteTurns struct {
+	mu     sync.Mutex
+	next   map[string]time.Time
+	limits map[int64]int // rate-limited checks per tool
+}
+
+// take reserves the site's next turn and returns how long to wait for it.
+// When that is longer than maxSiteWait it reserves nothing and returns false.
+func (st *siteTurns) take(site string, now time.Time, gap time.Duration) (time.Duration, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	at := st.next[site]
+	if at.Before(now) {
+		at = now
+	}
+	if wait := at.Sub(now); wait > maxSiteWait {
+		return wait, false
+	}
+	st.next[site] = at.Add(gap)
+	return at.Sub(now), true
+}
+
+// backOff keeps the site's next turn at least d away.
+func (st *siteTurns) backOff(site string, now time.Time, d time.Duration) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if at := now.Add(d); st.next[site].Before(at) {
+		st.next[site] = at
+	}
+}
+
+// limited counts one more rate-limited check of a tool and returns the total.
+func (st *siteTurns) limited(toolID int64) int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.limits[toolID]++
+	return st.limits[toolID]
+}
+
+// siteOf approximates who operates a URL's host by its last two labels, so
+// abby.usefulapi.io and 7shifts.usefulapi.io count as one site.
+func siteOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return raw
+	}
+	host := strings.ToLower(u.Hostname())
+	if net.ParseIP(host) != nil {
+		return host
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) <= 2 {
+		return host
+	}
+	return strings.Join(labels[len(labels)-2:], ".")
+}
+
+// jitter returns a random duration in [0, d), to spread retries out.
+func jitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(int64(d)))
 }
 
 func (s *Smoke) installTimeout() time.Duration {

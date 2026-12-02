@@ -83,7 +83,7 @@ func (p *ProcessRunner) Install(ctx context.Context, job Job) (string, string, e
 			p.info("sandbox install failed", "job", job.ID, "kind", job.Kind, "ms", time.Since(start).Milliseconds(), "err", err)
 			return "", out, fmt.Errorf("%w: uv venv: %v", ErrInfra, err)
 		}
-		out2, err := run(ctx, "uv", []string{"pip", "install", "--quiet", "--python", filepath.Join(venv, "bin", "python"), job.Spec()}, env, wd)
+		out2, err := run(ctx, "uv", append([]string{"pip", "install", "--quiet", "--python", filepath.Join(venv, "bin", "python"), job.Spec()}, job.Extra...), env, wd)
 		out += out2
 		if err != nil {
 			p.info("sandbox install failed", "job", job.ID, "kind", job.Kind, "ms", time.Since(start).Milliseconds(), "err", err)

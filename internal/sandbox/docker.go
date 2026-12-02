@@ -198,12 +198,13 @@ node -e 'const p=require("/work/app/node_modules/"+process.env.MCPKG_PKG+"/packa
 // explicitly because uv otherwise prefers its own (newer) builds and would
 // change results for packages that work today. Only when uv reports that the
 // package needs a newer Python does it retry with 3.13, then 3.12, which the
-// runner image ships (issue N25).
+// runner image ships (issue N25). MCPKG_EXTRA is left unquoted on purpose: it
+// holds zero or more extra requirements, such as mcp<2 (issue N41).
 const pypiInstallScript = `set -e
 pyinstall() {
   rm -rf /work/venv &&
   uv venv --quiet --python "$1" /work/venv &&
-  uv pip install --quiet --python /work/venv/bin/python "$MCPKG_SPEC"
+  uv pip install --quiet --python /work/venv/bin/python "$MCPKG_SPEC" $MCPKG_EXTRA
 }
 if ! out=$(pyinstall 3.11 2>&1); then
   printf '%s\n' "$out" >&2
@@ -241,6 +242,7 @@ func (d *DockerRunner) installArgs(job Job, proxy string) []string {
 		"-e", "npm_config_cache=/work/npm-cache", "-e", "npm_config_update_notifier=false",
 		"-e", "UV_CACHE_DIR=/work/uv-cache", "-e", "UV_PYTHON_DOWNLOADS=never",
 		"-e", "HOME=/work/home", "-e", "MCPKG_SPEC=" + job.Spec(), "-e", "MCPKG_PKG=" + job.Package,
+		"-e", "MCPKG_EXTRA=" + strings.Join(job.Extra, " "),
 		"-v", d.volume(job) + ":/work",
 	}
 	args = append(args, d.hardening("512")...)

@@ -32,6 +32,7 @@ type Job struct {
 	EntryPoints []string
 	Args        []string
 	Env         map[string]string
+	Extra       []string // more requirements to install with a pypi package, such as "mcp<2"
 }
 
 // Spec returns the npm/pip requirement string.
@@ -62,6 +63,15 @@ type Process struct {
 	stop    func()
 	wait    func() error
 	once    sync.Once
+}
+
+// NewProcess wraps a server started by a runner outside this package, such
+// as a test fake. stop kills it; wait returns once it has exited.
+func NewProcess(stdin io.WriteCloser, stdout io.ReadCloser, display string, stderr *LimitedBuffer, stop func(), wait func() error) *Process {
+	if stderr == nil {
+		stderr = NewLimitedBuffer(16 << 10)
+	}
+	return &Process{Stdin: stdin, Stdout: stdout, Display: display, stderr: stderr, stop: stop, wait: wait}
 }
 
 // Stderr returns captured stderr (bounded).

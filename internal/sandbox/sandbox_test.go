@@ -157,3 +157,11 @@ func TestParseMarker(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestPypiExtraRequirements(t *testing.T) {
+	d := &DockerRunner{Image: "mcpkg-runner:latest", EgressNetwork: "mcpkg-egress", Proxy: "http://egress-proxy:3128", Memory: "1g", CPUs: "1"}
+	install := strings.Join(d.InstallArgs(Job{ID: "9-1", Kind: "pypi", Package: "demo-server", Extra: []string{"mcp<2"}}), " ")
+	if !strings.Contains(install, "MCPKG_EXTRA=mcp<2") || !strings.Contains(install, `"$MCPKG_SPEC" $MCPKG_EXTRA`) {
+		t.Errorf("a pinned pypi install must pass the extra requirement:\n%s", install)
+	}
+}
