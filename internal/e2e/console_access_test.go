@@ -149,6 +149,12 @@ func TestConsoleGatewaysAndGrants(t *testing.T) {
 	if conns, _ := asBob.body["connections"].([]any); asBob.body["grants"] != nil || len(conns) != 2 {
 		t.Errorf("a member sees workspace connections and their own, no grants: %v", asBob.body)
 	}
+	// An owner gets a grants list even when it is empty, so the console can
+	// show the form for the first rule.
+	ws2 := h.call(alice, http.MethodPost, "/api/v1/workspaces", `{"name":"Empty"}`)
+	if g, ok := h.call(alice, http.MethodGet, "/api/v1/workspaces/"+ws2.body["id"].(string)+"/access", "").body["grants"].([]any); !ok || len(g) != 0 {
+		t.Errorf("an owner with no rules should get grants: [], got %v (ok=%v)", g, ok)
+	}
 	if grants, _ := h.call(alice, http.MethodGet, base+"/access", "").body["grants"].([]any); len(grants) != 2 {
 		t.Errorf("the owner sees all grants: %v", grants)
 	}

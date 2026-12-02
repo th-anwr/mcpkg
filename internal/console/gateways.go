@@ -147,7 +147,7 @@ func (a *API) access(w http.ResponseWriter, r *http.Request, _ authn.Account, m 
 		Groups      []group      `json:"groups"`
 		Connections []connection `json:"connections"`
 		Gateways    []gateway    `json:"gateways"`
-		Grants      []grant      `json:"grants,omitempty"`
+		Grants      []grant      `json:"grants"` // null for members, [] or more for everyone else
 	}{Groups: []group{}, Connections: []connection{}, Gateways: []gateway{}}
 	seeAll := m.Role != "member"
 	ctx := r.Context()

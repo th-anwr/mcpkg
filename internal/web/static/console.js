@@ -199,8 +199,9 @@
       'Create gateway', (v) => run(() => api('POST', base + '/gateways', v), 'Gateway created.')));
     }
 
-    // Groups and grants.
-    if (access.grants) {
+    // Groups and grants: shown to everyone but plain members, even before the
+    // first rule exists (the API sends grants: [] then, and null to members).
+    if (Array.isArray(access.grants)) {
       sections.push(h('h2', {}, 'Groups'),
         table(['Group', 'Members', ''], access.groups.map((g) => [g.name,
           g.members.map((pid) => memberName[pid] || '#' + pid).join(', ') || '—',
