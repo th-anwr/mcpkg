@@ -25,6 +25,10 @@ step() { printf '\n\033[1;34m[bootstrap]\033[0m %s\n' "$*"; }
 step "packages"
 # First-boot user-data may still be running apt/docker installs: wait for it.
 if command -v cloud-init >/dev/null; then cloud-init status --wait >/dev/null 2>&1 || true; fi
+# Ubuntu's unattended-upgrades holds the dpkg lock for minutes on fresh and
+# long-running boxes; wait for it instead of failing (N39).
+echo 'DPkg::Lock::Timeout "600";' > /etc/apt/apt.conf.d/90mcpkg-lock-wait
+for _ in $(seq 1 120); do fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1 || break; sleep 5; done
 apt-get update -y -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl git gnupg >/dev/null
 
