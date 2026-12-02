@@ -64,4 +64,8 @@ func TestCatalogSnapshotIsShared(t *testing.T) {
 	if got, err := st.Stats(ctx); err != nil || got.Total != 2 {
 		t.Errorf("store total = %d (%v), want 2: the cache must not hide data from the store itself", got.Total, err)
 	}
+	// N40: the per-source breakdown is counted on its own, off the snapshot path.
+	if m, err := st.SourceCounts(ctx); err != nil || m["pypi"] != 2 {
+		t.Errorf("source counts = %v (%v), want pypi: 2", m, err)
+	}
 }
