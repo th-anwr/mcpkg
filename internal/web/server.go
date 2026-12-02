@@ -87,6 +87,11 @@ type Server struct {
 	snap         *catalogSnapshot
 	snapBuilding bool       // a background rebuild is running
 	buildMu      sync.Mutex // builds never overlap
+
+	srcMu       sync.Mutex
+	srcCounts   map[string]int // tools per discovery source; nil until the first count
+	srcAt       time.Time
+	srcCounting bool
 }
 
 // catalogSnapshot holds the catalog-wide numbers and lists shown by the home
@@ -101,6 +106,40 @@ type catalogSnapshot struct {
 }
 
 const snapshotTTL = time.Minute
+
+// The per-source breakdown reads every tool's sources document (44 s on a
+// cold cache, N40), so it is refreshed in the background at most once an
+// hour, and snapshots never wait for it.
+const (
+	sourceCountsTTL     = time.Hour
+	sourceCountsTimeout = 5 * time.Minute
+)
+
+// sourceCounts returns the latest per-source counts (nil before the first
+// count finishes) and starts a background refresh when they are stale.
+func (s *Server) sourceCounts() map[string]int {
+	s.srcMu.Lock()
+	defer s.srcMu.Unlock()
+	if (s.srcCounts == nil || time.Since(s.srcAt) >= sourceCountsTTL) && !s.srcCounting && s.Store != nil {
+		s.srcCounting = true
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), sourceCountsTimeout)
+			defer cancel()
+			m, err := s.Store.SourceCounts(ctx)
+			s.srcMu.Lock()
+			defer s.srcMu.Unlock()
+			s.srcCounting = false
+			if err != nil {
+				if s.Log != nil {
+					s.Log.Warn("source counts failed", "err", err)
+				}
+				return
+			}
+			s.srcCounts, s.srcAt = m, time.Now()
+		}()
+	}
+	return s.srcCounts
+}
 
 // catalog returns the current snapshot. Once one exists, a stale snapshot is
 // served at once while a single background rebuild runs: rebuilding inside a
@@ -213,9 +252,10 @@ func (s *Server) rebuildSnapshot() (*catalogSnapshot, error) {
 func (s *Server) buildSnapshot(ctx context.Context) (*catalogSnapshot, error) {
 	n := &catalogSnapshot{at: time.Now()}
 	var err error
-	if n.stats, err = s.Store.Stats(ctx); err != nil {
+	if n.stats, err = s.Store.Counts(ctx); err != nil {
 		return nil, err
 	}
+	n.stats.BySource = s.sourceCounts()
 	if n.top, _, err = s.Store.Search(ctx, store.SearchParams{Sort: "score", Limit: 8, SmokeStatus: "works"}); err != nil {
 		return nil, err
 	}

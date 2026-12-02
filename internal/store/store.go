@@ -607,8 +607,19 @@ type Stats struct {
 	BySource      map[string]int
 }
 
-// Stats computes catalog-wide counts.
+// Stats computes catalog-wide counts, including the per-source breakdown.
 func (s *Store) Stats(ctx context.Context) (Stats, error) {
+	st, err := s.Counts(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.BySource, err = s.SourceCounts(ctx)
+	return st, err
+}
+
+// Counts computes the catalog-wide counts without the per-source breakdown.
+// It reads only the tools heap (about 0.3 s with 187k tools).
+func (s *Store) Counts(ctx context.Context) (Stats, error) {
 	var st Stats
 	err := s.DB.QueryRowContext(ctx, `SELECT count(*),
 		count(*) FILTER (WHERE visibility='listed'),
@@ -623,23 +634,29 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		FROM tools`).Scan(&st.Total, &st.Listed, &st.Verified, &st.Works, &st.NeedsKey, &st.Broken, &st.InstallFailed, &st.Blocked, &st.Unmaintained, &st.Pending)
 	if err != nil {
 		s.warn("stats", err)
-		return st, err
 	}
-	st.BySource = map[string]int{}
+	return st, err
+}
+
+// SourceCounts counts tools per discovery source. It reads every tool's
+// sources document from TOAST storage, which took 44 s on a cold cache in
+// December 2026, so the website computes it in the background (N40).
+func (s *Store) SourceCounts(ctx context.Context) (map[string]int, error) {
+	out := map[string]int{}
 	rows, err := s.DB.QueryContext(ctx, `SELECT k, count(*) FROM tools, jsonb_object_keys(sources) k GROUP BY k`)
 	if err != nil {
-		return st, err
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var k string
 		var n int
 		if err := rows.Scan(&k, &n); err != nil {
-			return st, err
+			return nil, err
 		}
-		st.BySource[k] = n
+		out[k] = n
 	}
-	return st, rows.Err()
+	return out, rows.Err()
 }
 
 // ListForAPI pages through listed tools for the subregistry API.
