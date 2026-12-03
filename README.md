@@ -98,18 +98,19 @@ The end-to-end test installs real packages from npm and PyPI. It runs every stag
 
 ## Gateway (beta)
 
-Besides the catalogue, mcpkg runs a gateway for **remote** MCP servers. A workspace gives each gateway one MCP URL. Members get access through grants, credentials stay sealed on the server, and every call is checked and counted. Local servers that run on your own machine never pass through it.
+Besides the catalogue, mcpkg runs a gateway for **remote** MCP servers. Each workspace has one gateway URL. Owners share it by email, with the tools each person may call and a daily limit; credentials stay sealed on the server, and every call is checked and counted. Local servers that run on your own machine never pass through it.
 
 - **Set up:** sign in with GitHub or Google, then open `/console`.
   - Create a workspace. The first 30 days are free for up to 10 members; after that it's US$5 a month per 10 members.
-  - Add a connection, which is a remote MCP server plus its credential, and put it in a gateway.
-  - Grant people or groups access to the gateway and to tools.
+  - Add a server: a remote MCP server plus its credential. It joins the workspace's gateway.
+  - Share: an email address, the tools that person may call (picked from the server's own list) and an optional daily limit. They accept within 24 hours, under Shared with me.
 - **Connect a client:**
   - claude.ai and Claude Desktop: add a custom connector with the gateway's URL, then click Allow (OAuth 2.1 with PKCE).
   - Claude Code, Cursor and others: create a gateway token and send it as a bearer header.
 - **What's enforced:**
-  - Adding a connection to a gateway grants nobody anything.
-  - A deny always wins.
+  - Owners and admins use every tool; members call only the tools shared with them.
+  - Daily limits are checked before each call and reset at 00:00 UTC.
+  - Groups, extra gateways and deny rules are under Advanced controls; a deny always wins.
   - Personal connections stay with their owner.
   - Each workspace's rows are isolated by Postgres row-level security.
   - Upstream calls refuse private and metadata addresses.
