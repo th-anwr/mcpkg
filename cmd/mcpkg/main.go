@@ -258,7 +258,7 @@ func cmdScheduler(ctx context.Context, cfg config.Config, log *slog.Logger, args
 		if time.Since(lastHousekeeping) > 10*time.Minute {
 			lastHousekeeping = time.Now()
 			if n, err := a.Queue.ReapExpired(ctx); err == nil && n > 0 {
-				log.Warn("requeued expired leases", "jobs", n)
+				log.Warn("reaped expired leases", "jobs", n)
 			}
 			if n, err := a.Queue.Cleanup(ctx, 7*24*time.Hour); err == nil && n > 0 {
 				log.Info("cleaned finished jobs", "jobs", n)

@@ -31,6 +31,7 @@ type Smoke struct {
 	StartTimeout   time.Duration
 	AllowPrivate   bool          // tests only: allow remote checks against localhost
 	RemoteGap      time.Duration // between checks to one site from this worker; 0 means 5 s
+	HangGrace      time.Duration // a check this long past its deadline is cut off; 0 means 20 s
 
 	sitesOnce sync.Once
 	sites     *siteTurns
@@ -166,12 +167,44 @@ func (s *Smoke) applyInfo(sm *model.Smoke, info *mcpclient.Info) {
 
 // sandboxed installs job's package, starts it with no network and runs the
 // MCP handshake, recording the outcome in sm. It returns the executable when
-// the handshake ran. An error means the worker failed, not the package: the
-// job is retried later without using an attempt.
+// the handshake ran. An error means the check failed, not the package: the
+// job is retried later, without using an attempt when the worker was at fault.
+//
+// A check still running well past its deadline is stuck on the server's pipes
+// (issue N42). Removing its containers ends the docker CLI under it, which
+// unblocks it; what it then records is not the server's doing, so it is an
+// error.
 func (s *Smoke) sandboxed(ctx context.Context, job sandbox.Job, sm *model.Smoke, slug string) (string, error) {
+	defer s.Runner.Cleanup(job)
+	finished, cut := make(chan struct{}), make(chan struct{})
+	go func() {
+		select {
+		case <-finished:
+			return
+		case <-ctx.Done():
+		}
+		select {
+		case <-finished:
+		case <-time.After(s.hangGrace()):
+			close(cut)
+			s.D.Log.Warn("smoke check stuck past its deadline; removing its containers", "tool", slug, "job", job.ID)
+			s.Runner.Cleanup(job)
+		}
+	}()
+	bin, err := s.check(ctx, job, sm, slug)
+	close(finished)
+	select {
+	case <-cut:
+		return "", fmt.Errorf("the check hung %v past its deadline; its containers were removed", s.hangGrace())
+	default:
+		return bin, err
+	}
+}
+
+// check does the work of sandboxed.
+func (s *Smoke) check(ctx context.Context, job sandbox.Job, sm *model.Smoke, slug string) (string, error) {
 	sm.Sandbox = s.Runner.Name()
 	sm.Package = job.Package
-	defer s.Runner.Cleanup(job)
 	ictx, cancel := context.WithTimeout(ctx, s.installTimeout())
 	start := time.Now()
 	bin, log, err := s.Runner.Install(ictx, job)
@@ -318,6 +351,13 @@ func (s *Smoke) startTimeout() time.Duration {
 		return s.StartTimeout
 	}
 	return 45 * time.Second
+}
+
+func (s *Smoke) hangGrace() time.Duration {
+	if s.HangGrace > 0 {
+		return s.HangGrace
+	}
+	return 20 * time.Second
 }
 
 var credRe = regexp.MustCompile(`(?i)(api[_ -]?key|access[_ -]?token|auth[_ -]?token|bearer|secret[_ -]?key|client[_ -]?secret|credential|unauthori[sz]ed|\b401\b|\b403\b|forbidden|invalid[_ -](api[_ -]?)?(key|token)|missing[^\n]{0,40}\b(env|environment|variable|key|token)\b|(environment variable|env var)[^\n]{0,40}(not set|is required|required|must be set|missing)|\bis not set\b|must be set|not configured|please (set|provide)|sign[ -]?in|log ?in required|` + launch.Placeholder + `)`)

@@ -119,7 +119,7 @@ func (r *Runner) Work(ctx context.Context, stageNames []string) error {
 				return
 			case <-t.C:
 				if n, err := r.Queue.ReapExpired(context.Background()); err == nil && n > 0 {
-					r.Log.Warn("requeued expired leases", "jobs", n)
+					r.Log.Warn("reaped expired leases", "jobs", n)
 				}
 			}
 		}

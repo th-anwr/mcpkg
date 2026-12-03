@@ -77,6 +77,14 @@ func NewProcess(stdin io.WriteCloser, stdout io.ReadCloser, display string, stde
 // Stderr returns captured stderr (bounded).
 func (p *Process) Stderr() string { return p.stderr.String() }
 
+// How long Close waits for a server to exit by itself once its stdin is
+// closed, and then for it to go once stopped. A server still there after
+// both is left behind rather than holding the worker's slot (issue N42).
+var (
+	exitGrace = 3 * time.Second
+	stopGrace = 30 * time.Second
+)
+
 // Close stops the server and waits for it.
 func (p *Process) Close() {
 	p.once.Do(func() {
@@ -85,9 +93,13 @@ func (p *Process) Close() {
 		go func() { _ = p.wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
-			p.stop()
-			<-done
+			return
+		case <-time.After(exitGrace):
+		}
+		p.stop()
+		select {
+		case <-done:
+		case <-time.After(stopGrace):
 		}
 	})
 }

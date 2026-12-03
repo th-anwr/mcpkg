@@ -154,9 +154,13 @@ func (q *Queue) RetryAfter(ctx context.Context, j Job, d time.Duration, reason s
 }
 
 // ReapExpired returns jobs whose lease expired (worker died / spot interruption) to the queue.
+// A job that has used all its attempts is dead instead: one that hangs whatever
+// worker takes it was otherwise taken again and again, until it held every
+// slot of every worker (issue N42).
 func (q *Queue) ReapExpired(ctx context.Context) (int64, error) {
 	res, err := q.DB.ExecContext(ctx, `
-		UPDATE jobs SET state='queued', locked_by=NULL, locked_until=NULL, updated_at=now(),
+		UPDATE jobs SET state = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
+		       locked_by=NULL, locked_until=NULL, updated_at=now(),
 		       last_error=coalesce(last_error,'') || ' [lease expired]'
 		WHERE state='running' AND locked_until < now()`)
 	if err != nil {

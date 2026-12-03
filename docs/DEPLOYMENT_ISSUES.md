@@ -922,3 +922,20 @@ The first full pass ended around 12:00Z on 2026-12-02. Of the 25,861 tools that 
 Separately, 1,432 security scans died on 2026-11-11 with "no space left on device" (N28) and were never retried, and 355 smoke results predate the 2026-11-24 fixes.
 
 **Fix (branch `fix/checker-retries`).** When a Python server fails with one of the mcp 2.x errors, the smoke test installs it again with `mcp<2`. If it then starts, the result records the pin and the install commands use `uvx --with 'mcp<2' …`, with a warning saying why. Remote checks to one site (the last two labels of the host) are spaced 5 s apart on each worker. A 429 pauses that site for 2 minutes and puts the check back in the queue without using an attempt, up to 3 times; after that the tool is marked "skipped" ("the host kept rate-limiting our checks"), not "broken". Once the fix is released, the affected jobs are queued again.
+
+### N42: one server's smoke check held every smoke slot of both workers for six hours (2026-12-03)
+
+The N41 re-run stopped making smoke progress at about 07:05Z with 4,911 checks left. Nothing moved until the workers' 13:00Z hard stop. One job, the smoke check of `design-mcp` (job 1221515), had been taken 8 times, and every time it held a smoke slot for good: two workers with four slots each is eight slots. The worker still up had four containers running for 6–7 hours, all `-pin` retries of that server (`/work/venv/bin/design` with `mcp<2`). Its security stage kept going, so the idle guard never fired. The other worker stopped answering SSH by 12:53Z. The cause is unconfirmed: the AWS session had expired, so its state could not be checked.
+
+Three gaps let it happen:
+
+- **Writes to a server ignored the deadline.** The stdio client sends its requests, and its answers to the server's requests, with a plain blocking `Write`. A server that stops reading its stdin fills the pipe, and that write never returns, so the check never reaches the code that removes its container. This is the most likely cause: the containers were never removed, so that code never ran. The workers were gone before a goroutine dump could confirm it.
+- **Nothing cut off a check stuck past its deadline,** and the `docker rm -f` calls that stop and clean up a job had no timeout.
+- **The lease reaper re-queued a job however many attempts it had used.** This one was at 8 of 3, so a job that hangs every worker that takes it ends up holding every slot.
+
+**Fix (branch `fix/sandbox-hang`).**
+
+- Writes to a server give up when the check's context ends.
+- A smoke check still running 20 s after its deadline has its containers removed, which ends the docker CLI under it. The job then fails instead of recording a result.
+- `Process.Close` gives up 30 s after stopping a server, and the docker stop and cleanup calls time out after 2 minutes.
+- The reaper marks a job dead when its lease expires on its last attempt. The scheduler's stale re-check enqueues the tool again later.

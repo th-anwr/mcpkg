@@ -217,15 +217,32 @@ func HandshakeStdioLog(ctx context.Context, stdin io.Writer, stdout io.Reader, l
 
 func (s *stdio) polluted() bool { return s.dirty }
 
-func (s *stdio) write(m any) error {
+// write sends one message. A server that stops reading its stdin fills the
+// pipe, and a plain Write then blocks for good, past any deadline: that held
+// every sandbox slot of two workers for six hours (issue N42). So the write
+// runs aside and the caller gives up when ctx ends; the abandoned Write
+// returns once the server's stdin is closed or the server is gone.
+func (s *stdio) write(ctx context.Context, m any) error {
 	b, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err = s.w.Write(append(b, '\n'))
-	return err
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_, err := s.w.Write(append(b, '\n'))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *stdio) notify(ctx context.Context, method string, params any) error {
@@ -233,7 +250,7 @@ func (s *stdio) notify(ctx context.Context, method string, params any) error {
 	if params != nil {
 		m["params"] = params
 	}
-	return s.write(m)
+	return s.write(ctx, m)
 }
 
 func (s *stdio) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -243,7 +260,10 @@ func (s *stdio) call(ctx context.Context, method string, params any) (json.RawMe
 	if params != nil {
 		m["params"] = params
 	}
-	if err := s.write(m); err != nil {
+	if err := s.write(ctx, m); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("%w: %v", ErrClosed, err)
 	}
 	want := fmt.Sprint(id)
@@ -255,7 +275,7 @@ func (s *stdio) call(ctx context.Context, method string, params any) (json.RawMe
 			if !ok {
 				return nil, ErrClosed
 			}
-			reply, handled := s.handle(line, want)
+			reply, handled := s.handle(ctx, line, want)
 			if handled {
 				if reply.err != nil {
 					return nil, reply.err
@@ -272,7 +292,7 @@ type reply struct {
 }
 
 // handle processes one inbound line; returns (reply, true) when it answers our request.
-func (s *stdio) handle(line []byte, want string) (reply, bool) {
+func (s *stdio) handle(ctx context.Context, line []byte, want string) (reply, bool) {
 	trimmed := strings.TrimSpace(string(line))
 	if trimmed == "" {
 		return reply{}, false
@@ -287,7 +307,7 @@ func (s *stdio) handle(line []byte, want string) (reply, bool) {
 	}
 	if m.Method != "" {
 		if len(m.ID) > 0 { // server -> client request
-			_ = s.write(answerServerRequest(m))
+			_ = s.write(ctx, answerServerRequest(m))
 		}
 		return reply{}, false
 	}

@@ -353,7 +353,7 @@ func (d *DockerRunner) Start(ctx context.Context, job Job, bin string) (*Process
 		Stdin: stdin, Stdout: stdout, stderr: stderr, Display: display(shown, job.Args),
 		// Killing the docker CLI does not stop the container; remove it explicitly.
 		stop: func() {
-			_ = exec.Command("docker", "rm", "-f", name).Run()
+			runDocker("rm", "-f", name)
 			_ = cmd.Process.Kill()
 			d.info("sandbox stop", "job", job.ID, "container", name, "ms", time.Since(started).Milliseconds())
 		},
@@ -366,8 +366,19 @@ func (d *DockerRunner) Start(ctx context.Context, job Job, bin string) (*Process
 // and keeping them filled a 40 GB worker disk in about four hours (issue N28).
 func (d *DockerRunner) Cleanup(job Job) {
 	for _, args := range d.cleanupCommands(job) {
-		_ = exec.Command("docker", args...).Run()
+		runDocker(args...)
 	}
+}
+
+// dockerTimeout bounds the docker calls that stop and clean up a job: one
+// stuck on the daemon must not hold the worker's slot (issue N42).
+const dockerTimeout = 2 * time.Minute
+
+// runDocker runs one docker CLI command, ignoring its outcome.
+func runDocker(args ...string) {
+	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "docker", args...).Run()
 }
 
 // cleanupCommands lists the docker commands Cleanup runs.
