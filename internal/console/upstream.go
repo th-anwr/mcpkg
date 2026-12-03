@@ -251,9 +251,13 @@ func (a *API) upstreamCallback(w http.ResponseWriter, r *http.Request) {
 		FROM f JOIN workspaces w ON w.id = f.workspace_id`, hashToken(state), acct.ID).
 		Scan(&f.workspaceID, &f.connectionID, &f.principalID, &f.keyID, &f.nonce, &f.ciphertext, &f.expiresAt, &f.wsPublicID)
 	if errors.Is(err, sql.ErrNoRows) {
+		problem := "expired"
 		var other bool
 		_ = a.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM upstream_oauth_flows WHERE state_hash = $1)`, hashToken(state)).Scan(&other)
-		a.back(w, r, "", map[bool]string{true: "account", false: "expired"}[other])
+		if other {
+			problem = "account" // started by another account, which can still finish it
+		}
+		a.back(w, r, "", problem)
 		return
 	}
 	if err != nil {

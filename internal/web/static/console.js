@@ -969,20 +969,18 @@
     const headerField = field('Header name', header);
     const secret = input('value', { type: 'password', autocomplete: 'new-password', placeholder: 'Paste the token or key', spellcheck: 'false' });
     const secretField = field('Secret', secret, { hint: 'Sealed at once with a key only the gateway holds. Nobody can read it back, including you.' });
-    const probe = h('p', { class: 'field-hint' }, 'Checking how ' + c.name + ' signs in…');
+    const probe = h('span', {}, 'Checking how ' + c.name + ' signs in…');
     const clientId = input('client_id', { maxlength: '2048', spellcheck: 'false', placeholder: 'From the OAuth app you created' });
     const clientSecret = input('client_secret', { type: 'password', autocomplete: 'new-password', maxlength: '2048', spellcheck: 'false' });
     const clientBox = h('div', { class: 'form-grid', hidden: true });
-    const oauthBox = h('div', { class: 'form-grid' }, probe, clientBox);
     let touched = false, needsClient = false, submit = null;
     const sync = () => {
       const k = kind.value;
-      oauthBox.hidden = k !== 'oauth';
       headerField.hidden = k !== 'header';
       secretField.hidden = k !== 'bearer' && k !== 'header';
       header.required = k === 'header';
       secret.required = k === 'bearer' || k === 'header';
-      clientBox.hidden = !needsClient;
+      clientBox.hidden = k !== 'oauth' || !needsClient;
       clientId.required = k === 'oauth' && needsClient;
       if (submit) submit.textContent = k === 'oauth' ? 'Continue to sign in' : 'Save credential';
     };
@@ -1004,7 +1002,7 @@
         : c.status === 'reconnect_required' ? 'mcpkg’s sign-in to ' + c.name + ' has ended. Sign in again to use it.'
           : c.credential === 'oauth' ? 'mcpkg is signed in with OAuth. Signing in again, or saving another credential, replaces it.'
             : 'Saving replaces the credential stored now.',
-      body: h('div', { class: 'form-grid' }, field('Type', kind), oauthBox, headerField, secretField),
+      body: h('div', { class: 'form-grid' }, field('Type', kind, { hint: probe }), clientBox, headerField, secretField),
       submit: 'Save credential',
       onSubmit: async (v) => {
         if (v.kind === 'oauth') {
