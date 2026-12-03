@@ -594,15 +594,15 @@ func (s *Store) CategoryCounts(ctx context.Context) ([]CategoryCount, error) {
 
 // Stats are headline numbers for the home page and `mcpkg stats`.
 type Stats struct {
-	Total         int
-	Listed        int
+	Total         int // every catalog entry, hidden ones included
+	Listed        int // entries the site shows; the check counts below are of these
 	Verified      int
 	Works         int
 	NeedsKey      int
 	Broken        int // fail to start: broken plus install_failed
 	InstallFailed int // the install_failed part of Broken
-	Blocked       int
-	Unmaintained  int
+	Blocked       int // every blocked entry (blocked entries are hidden)
+	Unmaintained  int // every unmaintained entry
 	Pending       int
 	BySource      map[string]int
 }
@@ -623,14 +623,14 @@ func (s *Store) Counts(ctx context.Context) (Stats, error) {
 	var st Stats
 	err := s.DB.QueryRowContext(ctx, `SELECT count(*),
 		count(*) FILTER (WHERE visibility='listed'),
-		count(*) FILTER (WHERE verified_at IS NOT NULL),
-		count(*) FILTER (WHERE smoke_status='works'),
-		count(*) FILTER (WHERE smoke_status IN ('needs_credentials','auth_required')),
-		count(*) FILTER (WHERE smoke_status IN ('broken','install_failed')),
-		count(*) FILTER (WHERE smoke_status='install_failed'),
+		count(*) FILTER (WHERE visibility='listed' AND verified_at IS NOT NULL),
+		count(*) FILTER (WHERE visibility='listed' AND smoke_status='works'),
+		count(*) FILTER (WHERE visibility='listed' AND smoke_status IN ('needs_credentials','auth_required')),
+		count(*) FILTER (WHERE visibility='listed' AND smoke_status IN ('broken','install_failed')),
+		count(*) FILTER (WHERE visibility='listed' AND smoke_status='install_failed'),
 		count(*) FILTER (WHERE status='blocked'),
 		count(*) FILTER (WHERE status='unmaintained'),
-		count(*) FILTER (WHERE verified_at IS NULL)
+		count(*) FILTER (WHERE visibility='listed' AND verified_at IS NULL)
 		FROM tools`).Scan(&st.Total, &st.Listed, &st.Verified, &st.Works, &st.NeedsKey, &st.Broken, &st.InstallFailed, &st.Blocked, &st.Unmaintained, &st.Pending)
 	if err != nil {
 		s.warn("stats", err)
