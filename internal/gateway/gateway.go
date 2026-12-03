@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -36,12 +37,14 @@ import (
 	"github.com/mcpkg/mcpkg/internal/plan"
 	"github.com/mcpkg/mcpkg/internal/policy"
 	"github.com/mcpkg/mcpkg/internal/ratelimit"
+	"github.com/mcpkg/mcpkg/internal/upstream"
 )
 
 const (
-	callTimeout = 45 * time.Second // under the web server's 60 s write timeout
-	toolsTTL    = 5 * time.Minute
-	maxTools    = 500
+	callTimeout    = 45 * time.Second // under the web server's 60 s write timeout
+	toolsTTL       = 5 * time.Minute
+	maxTools       = 500
+	refreshTimeout = 20 * time.Second // a token refresh holds a row lock (ADR-0008)
 )
 
 // Gateway serves /mcp/{gateway}.
@@ -81,6 +84,10 @@ type connection struct {
 	kind, headerName  string
 	keyID             string
 	nonce, ciphertext []byte
+}
+
+func (c connection) sealed() custody.Sealed {
+	return custody.Sealed{KeyID: c.keyID, Nonce: c.nonce, Ciphertext: c.ciphertext}
 }
 
 // New returns a Gateway. http must be an egress-guarded client.
@@ -248,12 +255,12 @@ func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection
 			g.logErr("load access", err)
 			continue
 		}
-		upstream, err := g.upstreamTools(ctx, c, conn)
+		tools, err := g.upstreamTools(ctx, c, conn)
 		if err != nil {
 			g.logWarn("upstream tools/list failed", "connection", conn.id, "err", err)
 			continue
 		}
-		for _, t := range upstream {
+		for _, t := range tools {
 			req.Tool, req.Now = t.Name, g.Now()
 			if d := policy.Decide(req, grants); !d.Allowed || d.RequireApproval {
 				continue // approvals aren't supported yet, so such tools stay hidden
@@ -505,6 +512,10 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 		cctx, cancel := context.WithTimeout(ctx, callTimeout)
 		defer cancel()
 		sess, err := g.dial(cctx, c, conn)
+		if errors.Is(err, errSignIn) {
+			g.finish(c, invID, "failed", "signin", len(args), 0, start)
+			return errorResult("mcpkg's sign-in to " + conn.name + " has ended, so the call was not sent. Whoever manages this server needs to sign in again under Servers in the mcpkg console."), nil
+		}
 		if err != nil {
 			g.finish(c, invID, "failed", "connect", len(args), 0, start)
 			return errorResult("mcpkg couldn't reach the upstream server, so the call was not sent."), nil
@@ -527,35 +538,58 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 	}
 }
 
+// errSignIn means an OAuth connection's sign-in has ended (ADR-0008).
+var errSignIn = errors.New("gateway: the upstream sign-in has ended")
+
 // dial opens a session with the upstream server, adding the credential only
-// to requests for the connection's own host.
+// to requests for the connection's own host. When the server refuses an
+// OAuth access token before it was due to end, dial refreshes it and tries
+// once more.
 func (g *Gateway) dial(ctx context.Context, c caller, conn connection) (*mcp.ClientSession, error) {
-	header, value, err := g.credential(c, conn)
+	sess, refused, err := g.dialOnce(ctx, c, conn, false)
+	if err != nil && refused && conn.kind == upstream.Kind {
+		sess, _, err = g.dialOnce(ctx, c, conn, true)
+	}
+	return sess, err
+}
+
+func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refresh bool) (*mcp.ClientSession, bool, error) {
+	header, value, err := g.credential(ctx, c, conn, refresh)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	u, err := url.Parse(conn.endpoint)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	refused := new(atomic.Bool)
 	hc := &http.Client{
-		Transport:     credentialTransport{base: g.HTTP.Transport, host: u.Host, header: header, value: value},
+		Transport:     credentialTransport{base: g.HTTP.Transport, host: u.Host, header: header, value: value, refused: refused},
 		Timeout:       g.HTTP.Timeout,
 		CheckRedirect: g.HTTP.CheckRedirect,
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "mcpkg-gateway", Version: g.Version}, nil)
-	return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: conn.endpoint, HTTPClient: hc, MaxRetries: 1}, nil)
+	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: conn.endpoint, HTTPClient: hc, MaxRetries: 1}, nil)
+	return sess, refused.Load(), err
 }
 
-// credential opens the sealed credential for this connection.
-func (g *Gateway) credential(c caller, conn connection) (header, value string, err error) {
+// credential returns the header to send upstream. An OAuth access token is
+// refreshed first when it ends within a minute, or when refresh is set.
+func (g *Gateway) credential(ctx context.Context, c caller, conn connection, refresh bool) (header, value string, err error) {
 	if conn.kind == "none" {
 		return "", "", nil
 	}
 	if g.Custody == nil {
 		return "", "", custody.ErrNoKey
 	}
-	plain, err := g.Custody.Open(custody.Sealed{KeyID: conn.keyID, Nonce: conn.nonce, Ciphertext: conn.ciphertext},
+	if conn.kind == upstream.Kind {
+		token, err := g.oauthToken(ctx, c, conn, refresh)
+		if err != nil {
+			return "", "", err
+		}
+		return "Authorization", "Bearer " + token, nil
+	}
+	plain, err := g.Custody.Open(conn.sealed(),
 		custody.Binding{WorkspaceID: c.workspaceID, ConnectionID: conn.id, Version: conn.credVersion, Kind: conn.kind, HeaderName: conn.headerName})
 	if err != nil {
 		return "", "", err
@@ -566,18 +600,92 @@ func (g *Gateway) credential(c caller, conn connection) (header, value string, e
 	return conn.headerName, string(plain), nil
 }
 
+// oauthToken returns an access token for an OAuth connection. A refresh
+// holds a lock on the credential row, so a refresh token that rotates is used
+// once; a request that waited for the lock uses what the other one got. When
+// only a new sign-in can help, the connection becomes reconnect_required.
+func (g *Gateway) oauthToken(ctx context.Context, c caller, conn connection, force bool) (string, error) {
+	var cred upstream.Credential
+	if err := upstream.Open(g.Custody, conn.sealed(), upstream.CredentialBinding(c.workspaceID, conn.id, conn.credVersion), &cred); err != nil {
+		return "", err
+	}
+	now := g.Now()
+	if !force && (!cred.Tokens.Expiring(now) || cred.Tokens.RefreshToken == "") {
+		return cred.Tokens.AccessToken, nil
+	}
+	token, ended := "", false
+	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		cur := conn
+		if err := tx.QueryRowContext(ctx, `SELECT version, kind, key_id, nonce, ciphertext FROM connection_credentials
+			WHERE workspace_id = $1 AND connection_id = $2 FOR UPDATE`, c.workspaceID, conn.id).
+			Scan(&cur.credVersion, &cur.kind, &cur.keyID, &cur.nonce, &cur.ciphertext); err != nil {
+			return err
+		}
+		if cur.kind != upstream.Kind {
+			return errors.New("gateway: the credential was replaced during the call")
+		}
+		if cur.credVersion != conn.credVersion {
+			// Refreshed, or signed in again, while this request waited.
+			var fresh upstream.Credential
+			if err := upstream.Open(g.Custody, cur.sealed(), upstream.CredentialBinding(c.workspaceID, conn.id, cur.credVersion), &fresh); err != nil {
+				return err
+			}
+			token = fresh.Tokens.AccessToken
+			return nil
+		}
+		if cred.Tokens.RefreshToken != "" {
+			rctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+			defer cancel()
+			t, err := cred.Client.Refresh(rctx, g.HTTP, cred.Tokens.RefreshToken, now)
+			if err == nil {
+				cred.Tokens = t
+				version := cur.credVersion + 1
+				sealed, err := upstream.Seal(g.Custody, cred, upstream.CredentialBinding(c.workspaceID, conn.id, version))
+				if err != nil {
+					return err
+				}
+				token = t.AccessToken
+				_, err = tx.ExecContext(ctx, `UPDATE connection_credentials SET key_id = $1, nonce = $2, ciphertext = $3, version = $4, updated_at = now()
+					WHERE workspace_id = $5 AND connection_id = $6`, sealed.KeyID, sealed.Nonce, sealed.Ciphertext, version, c.workspaceID, conn.id)
+				return err
+			}
+			if !errors.Is(err, upstream.ErrInvalidGrant) {
+				return fmt.Errorf("refresh: %w", err)
+			}
+		}
+		ended = true
+		_, err := tx.ExecContext(ctx, `UPDATE connections SET status = 'reconnect_required' WHERE workspace_id = $1 AND id = $2 AND status = 'ready'`,
+			c.workspaceID, conn.id)
+		return err
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case ended:
+		g.logWarn("upstream sign-in ended", "connection", conn.id)
+		return "", errSignIn
+	}
+	return token, nil
+}
+
 type credentialTransport struct {
 	base          http.RoundTripper
 	host          string
 	header, value string
+	refused       *atomic.Bool // set when the host answers 401
 }
 
 func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if t.header != "" && strings.EqualFold(r.URL.Host, t.host) {
+	ours := strings.EqualFold(r.URL.Host, t.host)
+	if t.header != "" && ours {
 		r = r.Clone(r.Context())
 		r.Header.Set(t.header, t.value)
 	}
-	return t.base.RoundTrip(r)
+	resp, err := t.base.RoundTrip(r)
+	if err == nil && ours && resp.StatusCode == http.StatusUnauthorized && t.refused != nil {
+		t.refused.Store(true)
+	}
+	return resp, err
 }
 
 // mark and finish update the ledger with a fresh context, so the outcome is

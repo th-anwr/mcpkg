@@ -25,4 +25,4 @@ Workspaces, groups, gateways and allow/deny rules (ADR-0002) can express any acc
 
 - Sending invitations by email (SES); today the owner copies the link or the invitee signs in.
 - Per-tool or per-server limits, and monthly quotas.
-- Upstream OAuth for servers that need a per-user sign-in.
+- Upstream OAuth per member. ADR-0008 signs a workspace in once per server.

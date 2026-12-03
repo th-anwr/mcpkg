@@ -913,6 +913,7 @@
   function connStatus(c) {
     if (c.status === 'ready') return pill('Ready', 'ok', true);
     if (c.status === 'pending') return pill('Needs credential', 'warn', true);
+    if (c.status === 'reconnect_required') return pill('Needs sign-in', 'warn', true);
     return pill(cap(c.status), '', true);
   }
 
@@ -929,7 +930,8 @@
       pill(c.scope === 'workspace' ? 'Workspace' : 'Personal', c.scope === 'workspace' ? 'accent' : ''),
       connStatus(c),
       h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(d.memberName(c.owner_id))), d.memberName(c.owner_id)),
-      canManageConn(c) ? btn(c.status === 'ready' ? 'Replace credential' : 'Set credential', { kind: c.status === 'ready' ? 'secondary' : '', size: 'sm', ic: 'lock', onclick: () => credentialDialog(c) }) : null,
+      canManageConn(c) ? btn(c.status === 'reconnect_required' ? 'Sign in again' : c.status === 'ready' ? 'Replace credential' : 'Set credential',
+        { kind: c.status === 'ready' ? 'secondary' : '', size: 'sm', ic: 'lock', onclick: () => credentialDialog(c) }) : null,
     ]);
     return stack(head, card({ body: dtable([{ label: 'Server' }, { label: 'Scope' }, { label: 'Status' }, { label: 'Added by' }, { label: '', cls: 'act' }], rows, 'MCP servers') }));
   }
@@ -955,31 +957,86 @@
     });
   }
 
+  // credentialDialog sets how the gateway signs in to a server: OAuth
+  // (ADR-0008), a bearer token, a custom header, or nothing. It asks the
+  // server first and picks the likely choice.
   function credentialDialog(c, fresh) {
-    const kind = select('kind', [['bearer', 'Bearer token'], ['header', 'Custom header'], ['none', 'No credential needed']], { value: 'bearer' });
+    const base = S.d.base + '/connections/' + c.id;
+    const oauthNow = c.credential === 'oauth' || c.status === 'reconnect_required';
+    const kind = select('kind', [['oauth', 'Sign in with OAuth'], ['bearer', 'Bearer token'], ['header', 'Custom header'], ['none', 'No credential needed']],
+      { value: oauthNow ? 'oauth' : 'bearer' });
     const header = input('header_name', { placeholder: 'e.g. X-API-Key', maxlength: '100', spellcheck: 'false' });
     const headerField = field('Header name', header);
     const secret = input('value', { type: 'password', autocomplete: 'new-password', placeholder: 'Paste the token or key', spellcheck: 'false' });
     const secretField = field('Secret', secret, { hint: 'Sealed at once with a key only the gateway holds. Nobody can read it back, including you.' });
+    const probe = h('p', { class: 'field-hint' }, 'Checking how ' + c.name + ' signs in…');
+    const clientId = input('client_id', { maxlength: '2048', spellcheck: 'false', placeholder: 'From the OAuth app you created' });
+    const clientSecret = input('client_secret', { type: 'password', autocomplete: 'new-password', maxlength: '2048', spellcheck: 'false' });
+    const clientBox = h('div', { class: 'form-grid', hidden: true });
+    const oauthBox = h('div', { class: 'form-grid' }, probe, clientBox);
+    let touched = false, needsClient = false, submit = null;
     const sync = () => {
-      headerField.hidden = kind.value !== 'header';
-      secretField.hidden = kind.value === 'none';
-      header.required = kind.value === 'header';
-      secret.required = kind.value !== 'none';
+      const k = kind.value;
+      oauthBox.hidden = k !== 'oauth';
+      headerField.hidden = k !== 'header';
+      secretField.hidden = k !== 'bearer' && k !== 'header';
+      header.required = k === 'header';
+      secret.required = k === 'bearer' || k === 'header';
+      clientBox.hidden = !needsClient;
+      clientId.required = k === 'oauth' && needsClient;
+      if (submit) submit.textContent = k === 'oauth' ? 'Continue to sign in' : 'Save credential';
     };
-    kind.addEventListener('change', sync);
-    sync();
-    openDialog({
+    const showClient = (redirectURI, issuer) => {
+      needsClient = true;
+      clientBox.replaceChildren(
+        h('p', { class: 'field-hint' }, c.name + ' doesn’t let mcpkg register itself. Create an OAuth app' + (issuer ? ' at ' + issuer : '') +
+          ' with this redirect URI, then paste its client ID, and its secret if it has one.'),
+        copyField(redirectURI, 'redirect URI'),
+        field('Client ID', clientId),
+        field('Client secret', clientSecret, { optional: true }));
+      sync();
+    };
+    kind.addEventListener('change', () => { touched = true; sync(); });
+    secret.addEventListener('input', () => { touched = true; });
+    const ui = openDialog({
       title: 'Credential for ' + c.name,
-      desc: fresh ? c.name + ' was added. Tell the gateway how to sign in to it.' : 'Saving replaces the credential stored now.',
-      body: h('div', { class: 'form-grid' }, field('Type', kind), headerField, secretField),
+      desc: fresh ? c.name + ' was added. Tell the gateway how to sign in to it.'
+        : c.status === 'reconnect_required' ? 'mcpkg’s sign-in to ' + c.name + ' has ended. Sign in again to use it.'
+          : c.credential === 'oauth' ? 'mcpkg is signed in with OAuth. Signing in again, or saving another credential, replaces it.'
+            : 'Saving replaces the credential stored now.',
+      body: h('div', { class: 'form-grid' }, field('Type', kind), oauthBox, headerField, secretField),
       submit: 'Save credential',
       onSubmit: async (v) => {
-        await api('PUT', S.d.base + '/connections/' + c.id + '/credential',
+        if (v.kind === 'oauth') {
+          const r = await api('POST', base + '/oauth/start', needsClient ? { client_id: v.client_id.trim(), client_secret: v.client_secret } : {});
+          if (r.needs_client) {
+            showClient(r.redirect_uri, r.issuer);
+            clientId.focus();
+            throw new Error('Paste the client ID of the OAuth app you created at ' + (r.issuer || 'the server') + ', then continue.');
+          }
+          location.href = r.authorize_url;
+          return true; // the browser leaves for the server's sign-in page
+        }
+        await api('PUT', base + '/credential',
           { kind: v.kind, header_name: v.kind === 'header' ? v.header_name.trim() : '', value: v.kind === 'none' ? '' : v.value });
         await refresh('Credential saved for ' + c.name + '.');
       },
     });
+    submit = ui.form.querySelector('button[type=submit]');
+    sync();
+    api('GET', base + '/oauth').then((p) => {
+      if (p.oauth) {
+        probe.textContent = c.name + ' signs in with OAuth at ' + p.issuer + '. You’ll approve access there, then come back here.';
+        if (p.registration === 'manual' && !p.has_client) showClient(p.redirect_uri, p.issuer);
+        if (!touched) kind.value = 'oauth';
+      } else if (p.no_credential) {
+        probe.textContent = c.name + ' answers without a credential, so it needs no sign-in.';
+        if (!touched) kind.value = 'none';
+      } else {
+        probe.textContent = 'OAuth sign-in isn’t available for ' + c.name + ': ' + sentence(p.reason || 'unknown reason');
+      }
+      sync();
+    }).catch((e) => { probe.textContent = 'Couldn’t check how ' + c.name + ' signs in. ' + e.message; });
   }
 
   /* ---------- Gateways ---------- */
@@ -1604,8 +1661,32 @@
     }
   }
 
+  // oauthOutcome reports how an upstream OAuth sign-in went (ADR-0008); the
+  // server's callback adds it to the console's URL.
+  function oauthOutcome() {
+    const q = new URLSearchParams(location.search);
+    const ok = q.get('oauth'), bad = q.get('oauth_error');
+    if (!ok && !bad) return;
+    history.replaceState(null, '', location.pathname + location.hash);
+    if (ok) {
+      toast('Signed in. The server is ready to use.');
+      return;
+    }
+    const msgs = {
+      signed_out: 'Sign in to mcpkg, then start the server’s sign-in again.',
+      expired: 'That sign-in took more than 10 minutes or was already used. Start it again.',
+      account: 'That sign-in was started from another mcpkg account.',
+      denied: 'The sign-in was cancelled at the server.',
+      issuer: 'The sign-in came back from a different authorization server, so mcpkg refused it.',
+      forbidden: 'You can no longer manage that server, so the sign-in wasn’t saved.',
+      failed: 'The server’s sign-in didn’t complete. Try again.',
+    };
+    toast(msgs[bad] || msgs.failed, 'bad');
+  }
+
   if (app.dataset.page === 'invite') acceptInvite();
   else {
+    oauthOutcome();
     window.addEventListener('hashchange', route);
     route();
   }

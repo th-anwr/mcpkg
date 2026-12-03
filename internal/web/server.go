@@ -285,6 +285,7 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 			s.Gateway.SiteURL = cfg.SiteURL
 			api.ListTools = s.Gateway.ToolInfos
+			api.HTTP = s.Gateway.HTTP // upstream OAuth sign-in goes through the same egress guard (ADR-0008)
 			s.OAuth = mcpauth.New(st.DB, s.Auth, cfg.SiteURL, log, s.renderConsent)
 		}
 	}
@@ -334,6 +335,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/{provider}/callback", s.authCallback)
 	if s.Console != nil {
 		mux.Handle("/api/v1/", s.Console) // signed-in management API; never under the open CORS rule
+		if api, ok := s.Console.(*console.API); ok {
+			api.UpstreamRoutes(mux) // the redirect back from upstream OAuth sign-in (ADR-0008)
+		}
 	}
 	if s.Gateway != nil {
 		mux.Handle("/mcp/{gateway}", s.Gateway.Handler()) // MCP clients, with gateway tokens (ADR-0004)

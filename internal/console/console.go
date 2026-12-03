@@ -39,7 +39,11 @@ type API struct {
 	// ListTools lists a connection's upstream tools for the share dialog. The
 	// gateway provides it; nil turns the tool picker off.
 	ListTools func(ctx context.Context, workspaceID, connectionID int64) ([]ToolInfo, error)
-	mux       *http.ServeMux
+	// HTTP reaches remote MCP servers and their authorization servers for
+	// OAuth sign-in (ADR-0008). It must come from egress.Client; nil turns
+	// sign-in off.
+	HTTP *http.Client
+	mux  *http.ServeMux
 }
 
 // New returns nil when there is no database or sign-in is off.
@@ -56,6 +60,7 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API
 	a.accessRoutes()
 	a.callRoutes()
 	a.sharingRoutes()
+	a.upstreamRoutes()
 	return a
 }
 

@@ -122,6 +122,7 @@ func (a *API) access(w http.ResponseWriter, r *http.Request, _ authn.Account, m 
 		CustodyMode string `json:"custody_mode"`
 		Status      string `json:"status"`
 		OwnerID     int64  `json:"owner_id"`
+		Credential  string `json:"credential"` // its kind: bearer, header, none, oauth or ""
 	}
 	type gateway struct {
 		ID          int64   `json:"id"`
@@ -168,14 +169,16 @@ func (a *API) access(w http.ResponseWriter, r *http.Request, _ authn.Account, m 
 		}
 		rows.Close()
 
-		rows, err = tx.QueryContext(ctx, `SELECT id, name, endpoint_url, scope, custody_mode, status, owner_id FROM connections
+		rows, err = tx.QueryContext(ctx, `SELECT id, name, endpoint_url, scope, custody_mode, status, owner_id,
+				COALESCE((SELECT kind FROM connection_credentials cc WHERE cc.connection_id = connections.id), '')
+			FROM connections
 			WHERE workspace_id = $1 AND ($2 OR scope = 'workspace' OR owner_id = $3) ORDER BY id`, m.WorkspaceID, seeAll, m.PrincipalID)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var x connection
-			if err := rows.Scan(&x.ID, &x.Name, &x.EndpointURL, &x.Scope, &x.CustodyMode, &x.Status, &x.OwnerID); err != nil {
+			if err := rows.Scan(&x.ID, &x.Name, &x.EndpointURL, &x.Scope, &x.CustodyMode, &x.Status, &x.OwnerID, &x.Credential); err != nil {
 				rows.Close()
 				return err
 			}
