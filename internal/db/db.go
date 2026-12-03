@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
 	"time"
 
 	_ "github.com/lib/pq" // Postgres driver (zero dependencies)
@@ -46,6 +47,14 @@ func Open(ctx context.Context, url string) (*sql.DB, error) {
 	}
 }
 
+// noTransaction, as a migration's first line, runs that file outside a
+// transaction so it can commit as it goes. A backfill of a large table
+// commits each batch, so it never holds a long lock (010). Postgres runs a
+// query string with several statements as one transaction, so such a file
+// holds a single statement, usually a DO block. The file is recorded only
+// after it finishes, so it must be safe to run again after stopping part way.
+const noTransaction = "-- mcpkg:no-transaction"
+
 // Migrate applies every migration file that has not been applied yet, in name order.
 func Migrate(ctx context.Context, conn *sql.DB) ([]string, error) {
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -69,6 +78,16 @@ func Migrate(ctx context.Context, conn *sql.DB) ([]string, error) {
 		body, err := migrationFS.ReadFile(name)
 		if err != nil {
 			return applied, err
+		}
+		if strings.HasPrefix(string(body), noTransaction) {
+			if _, err := conn.ExecContext(ctx, string(body)); err != nil {
+				return applied, fmt.Errorf("%s: %w", name, err)
+			}
+			if _, err := conn.ExecContext(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, name); err != nil {
+				return applied, err
+			}
+			applied = append(applied, name)
+			continue
 		}
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {

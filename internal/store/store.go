@@ -638,12 +638,13 @@ func (s *Store) Counts(ctx context.Context) (Stats, error) {
 	return st, err
 }
 
-// SourceCounts counts tools per discovery source. It reads every tool's
-// sources document from TOAST storage, which took 44 s on a cold cache in
-// December 2026, so the website computes it in the background (N40).
+// SourceCounts counts tools per discovery source from source_keys, the keys
+// of each tool's sources document, kept in the heap by discovery (migration
+// 010). Counting the keys of the documents themselves read about 2 GB of
+// TOAST and took 44 s on a cold cache in December 2026 (N40).
 func (s *Store) SourceCounts(ctx context.Context) (map[string]int, error) {
 	out := map[string]int{}
-	rows, err := s.DB.QueryContext(ctx, `SELECT k, count(*) FROM tools, jsonb_object_keys(sources) k GROUP BY k`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT k, count(*) FROM tools, unnest(source_keys) k GROUP BY k`)
 	if err != nil {
 		return nil, err
 	}

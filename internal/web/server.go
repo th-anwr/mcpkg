@@ -107,9 +107,10 @@ type catalogSnapshot struct {
 
 const snapshotTTL = time.Minute
 
-// The per-source breakdown reads every tool's sources document (44 s on a
-// cold cache, N40), so it is refreshed in the background at most once an
-// hour, and snapshots never wait for it.
+// The per-source breakdown is refreshed in the background at most once an
+// hour, and snapshots never wait for it. It used to read every tool's sources
+// document (44 s on a cold cache, N40); since migration 010 it reads only the
+// small source_keys column.
 const (
 	sourceCountsTTL     = time.Hour
 	sourceCountsTimeout = 5 * time.Minute
