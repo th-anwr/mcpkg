@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -366,6 +367,58 @@ func callHandler(tools []exposed) mcp.ToolHandler {
 	}
 }
 
+// ToolInfos lists one connection's upstream tools for the console's share
+// dialog (ADR-0007), through the same cache as tools/list. The console
+// checks who may ask.
+func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID int64) ([]console.ToolInfo, error) {
+	var conn connection
+	var status string
+	var hasCredential bool
+	err := console.InWorkspace(ctx, g.DB, workspaceID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cn.status, cc.connection_id IS NOT NULL, COALESCE(cc.version, 0),
+				COALESCE(cc.kind, ''), COALESCE(cc.header_name, ''), COALESCE(cc.key_id, ''), cc.nonce, cc.ciphertext
+			FROM connections cn LEFT JOIN connection_credentials cc ON cc.connection_id = cn.id
+			WHERE cn.workspace_id = $1 AND cn.id = $2`, workspaceID, connectionID).
+			Scan(&conn.id, &conn.name, &conn.endpoint, &status, &hasCredential, &conn.credVersion, &conn.kind, &conn.headerName, &conn.keyID, &conn.nonce, &conn.ciphertext)
+	})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, console.ErrNoConnection
+	case err != nil:
+		return nil, err
+	case !hasCredential || status != "ready":
+		return nil, console.ErrNotReady
+	}
+	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID}, conn)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]console.ToolInfo, 0, len(tools))
+	for _, t := range tools {
+		info := console.ToolInfo{Name: t.Name, Title: t.Title, Description: shorten(t.Description, 300)}
+		if a := t.Annotations; a != nil {
+			if info.Title == "" {
+				info.Title = a.Title
+			}
+			info.ReadOnly = a.ReadOnlyHint
+			info.Destructive = !a.ReadOnlyHint && a.DestructiveHint != nil && *a.DestructiveHint
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+// shorten cuts s to at most n bytes without splitting a character.
+func shorten(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
 // upstreamTools returns the connection's tools, cached per credential
 // version.
 func (g *Gateway) upstreamTools(ctx context.Context, c caller, conn connection) ([]*mcp.Tool, error) {
@@ -408,7 +461,7 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 		args := req.Params.Arguments
 		start := g.Now()
 		var d policy.Decision
-		var invID int64
+		var invID, limit int64
 		err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
 			var err error
 			if d, err = console.DecideCall(ctx, tx, c.workspaceID, c.principalID, c.gatewayID, conn.id, tool, start); err != nil {
@@ -417,6 +470,15 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			reason, state := d.Reason, "admitted"
 			if d.Allowed && d.RequireApproval {
 				reason = "approval_required" // not supported yet: never dispatch
+			}
+			if d.Allowed && !d.RequireApproval {
+				if limit, err = console.DailyLimitReached(ctx, tx, c.workspaceID, c.principalID, start, true); err != nil {
+					return err
+				}
+				if limit > 0 {
+					d = policy.Decision{Reason: console.ReasonDailyLimit}
+					reason = d.Reason
+				}
 			}
 			if !d.Allowed || d.RequireApproval {
 				state = "denied"
@@ -429,6 +491,9 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 		if err != nil {
 			g.logErr("admit call", err)
 			return errorResult("mcpkg couldn't record this call, so it was not sent."), nil
+		}
+		if limit > 0 {
+			return errorResult(fmt.Sprintf("Daily limit of %d calls reached; it resets at 00:00 UTC. Ask a workspace owner or admin to raise it.", limit)), nil
 		}
 		if !d.Allowed {
 			return errorResult("Access denied (" + d.Reason + "). Ask a workspace owner or admin for access."), nil

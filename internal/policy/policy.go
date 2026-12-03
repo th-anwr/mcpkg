@@ -6,6 +6,9 @@
 // Rules:
 //   - Selecting a connection into a gateway grants nobody anything.
 //   - Gateway access and connection use are separate grants.
+//   - Owners and admins may use every shared gateway and every workspace
+//     connection in it without a grant (ADR-0007); they manage the grants
+//     anyway. An explicit deny still applies to them.
 //   - An explicit deny that applies wins over every allow.
 //   - A personal connection is usable only by its owner, and only through the
 //     owner's personal gateway.
@@ -23,6 +26,10 @@ type Principal struct {
 	Active bool
 	Groups []int64 // groups the principal belongs to
 }
+
+// manager is true for owners and admins, who manage grants and so may use
+// shared gateways without one.
+func (p Principal) manager() bool { return p.Role == "owner" || p.Role == "admin" }
 
 // Gateway is a named bundle of connections with one stable URL.
 type Gateway struct {
@@ -133,11 +140,11 @@ func Decide(r Request, grants []Grant) Decision {
 		if r.Gateway.OwnerID != p.ID {
 			return deny(ReasonNoGatewayAccess, 0)
 		}
-	} else if !hasGrant(grants, func(g Grant) bool { return !g.Deny && applies(g) && isGatewayGrant(g) }) {
+	} else if !p.manager() && !hasGrant(grants, func(g Grant) bool { return !g.Deny && applies(g) && isGatewayGrant(g) }) {
 		return deny(ReasonNoGatewayAccess, 0)
 	}
 
-	if r.Connection.OwnerID == p.ID {
+	if r.Connection.OwnerID == p.ID || (p.manager() && !r.Gateway.Personal) {
 		return Decision{Allowed: true, Reason: ReasonAllowed}
 	}
 	var best *Grant
@@ -204,6 +211,8 @@ func EnterGateway(p Principal, gw Gateway, grants []Grant, now time.Time) Decisi
 	}
 	if gw.Personal {
 		allowed = gw.OwnerID == p.ID
+	} else if p.manager() {
+		allowed = true
 	}
 	if !allowed {
 		return deny(ReasonNoGatewayAccess, 0)

@@ -2,6 +2,7 @@ package console
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -76,7 +77,8 @@ func (a *API) me(w http.ResponseWriter, r *http.Request, acct authn.Account) {
 }
 
 // createWorkspace: POST /api/v1/workspaces {"name"}. The caller becomes its
-// owner and the free month starts (ADR-0001).
+// owner, the free month starts (ADR-0001), and the workspace gets its default
+// gateway (ADR-0007).
 func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request, acct authn.Account) {
 	var in struct {
 		Name string `json:"name"`
@@ -117,6 +119,10 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request, acct authn
 		a.fail(w, err)
 		return
 	}
+	if _, _, err := defaultGateway(ctx, tx, wsID, name); err != nil {
+		a.fail(w, err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		a.fail(w, err)
 		return
@@ -124,52 +130,106 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request, acct authn
 	writeJSON(w, http.StatusCreated, map[string]any{"id": pub, "name": name, "role": "owner", "plan": a.planView(p, 1)})
 }
 
-// workspace: GET /api/v1/workspaces/{ws}. Members, and open invitations for
-// owners and admins.
+// workspace: GET /api/v1/workspaces/{ws}. The default gateway and its URL;
+// members, with what each may call through it and today's calls; and open
+// invitations for owners and admins. Members see their own tools and calls,
+// not other people's.
 func (a *API) workspace(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
 	type member struct {
-		ID    int64  `json:"id"`
-		Kind  string `json:"kind"` // member or service
-		Role  string `json:"role"`
-		Name  string `json:"name"`
-		Email string `json:"email,omitempty"`
+		ID         int64           `json:"id"`
+		Kind       string          `json:"kind"` // member or service
+		Role       string          `json:"role"`
+		Name       string          `json:"name"`
+		Email      string          `json:"email,omitempty"`
+		You        bool            `json:"you"`
+		DailyLimit *int64          `json:"daily_call_limit"`
+		CallsToday int64           `json:"calls_today"`
+		LastCallAt *time.Time      `json:"last_call_at,omitempty"`
+		Tools      json.RawMessage `json:"tools,omitempty"` // [{"connection_id", "tool", "expires_at"}] on the default gateway
 	}
 	type invite struct {
-		ID        int64     `json:"id"`
-		Role      string    `json:"role"`
-		ExpiresAt time.Time `json:"expires_at"`
+		ID              int64           `json:"id"`
+		Role            string          `json:"role"`
+		Email           string          `json:"email,omitempty"`
+		Tools           json.RawMessage `json:"tools"`
+		DailyLimit      *int64          `json:"daily_limit"`
+		AccessExpiresAt *time.Time      `json:"access_expires_at,omitempty"`
+		ExpiresAt       time.Time       `json:"expires_at"`
 	}
+	type gateway struct {
+		ID       int64  `json:"id"`
+		PublicID string `json:"public_id"`
+		URL      string `json:"url"`
+	}
+	var gw gateway
 	members, invites := []member{}, []invite{}
+	now := a.Now()
 	ctx := r.Context()
 	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT p.id, p.kind, p.role, COALESCE(NULLIF(acc.display_name, ''), p.name), COALESCE(acc.email, '')
+		var err error
+		if gw.ID, gw.PublicID, err = defaultGateway(ctx, tx, m.WorkspaceID, m.Name); err != nil {
+			return err
+		}
+		gw.URL = a.gatewayURL(gw.PublicID)
+		rows, err := tx.QueryContext(ctx, `SELECT p.id, p.kind, p.role, COALESCE(NULLIF(acc.display_name, ''), p.name), COALESCE(acc.email, ''), p.daily_call_limit,
+				(SELECT count(*) FROM invocations i WHERE i.workspace_id = p.workspace_id AND i.principal_id = p.id AND i.created_at >= $2 AND i.state <> 'denied'),
+				(SELECT max(i.created_at) FROM invocations i WHERE i.workspace_id = p.workspace_id AND i.principal_id = p.id),
+				COALESCE((SELECT jsonb_agg(jsonb_build_object('connection_id', ag.connection_id, 'tool', ag.tool_name, 'expires_at', ag.expires_at)
+						ORDER BY ag.connection_id, ag.tool_name)
+					FROM access_grants ag WHERE ag.workspace_id = p.workspace_id AND ag.principal_id = p.id AND ag.effect = 'allow'
+						AND ag.gateway_id = $3 AND ag.connection_id IS NOT NULL AND (ag.expires_at IS NULL OR ag.expires_at > $4)), '[]')
 			FROM principals p LEFT JOIN accounts acc ON acc.id = p.account_id
-			WHERE p.workspace_id = $1 AND p.status = 'active' ORDER BY p.id`, m.WorkspaceID)
+			WHERE p.workspace_id = $1 AND p.status = 'active' ORDER BY p.id`, m.WorkspaceID, dayStart(now), gw.ID, now)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var x member
-			if err := rows.Scan(&x.ID, &x.Kind, &x.Role, &x.Name, &x.Email); err != nil {
+			var limit sql.NullInt64
+			var last sql.NullTime
+			var tools []byte
+			if err := rows.Scan(&x.ID, &x.Kind, &x.Role, &x.Name, &x.Email, &limit, &x.CallsToday, &last, &tools); err != nil {
 				rows.Close()
 				return err
+			}
+			x.You = x.ID == m.PrincipalID
+			if x.You || isManager(m) || m.Role == "auditor" {
+				x.Tools = tools
+				if limit.Valid {
+					x.DailyLimit = &limit.Int64
+				}
+				if last.Valid {
+					x.LastCallAt = &last.Time
+				}
+			} else {
+				x.CallsToday = 0
 			}
 			members = append(members, x)
 		}
 		rows.Close()
-		if err := rows.Err(); err != nil || (m.Role != "owner" && m.Role != "admin") {
+		if err := rows.Err(); err != nil || !isManager(m) {
 			return err
 		}
-		rows, err = tx.QueryContext(ctx, `SELECT id, role, expires_at FROM invitations
-			WHERE workspace_id = $1 AND accepted_at IS NULL AND expires_at > now() ORDER BY id`, m.WorkspaceID)
+		rows, err = tx.QueryContext(ctx, `SELECT id, role, COALESCE(email, ''), tools, daily_limit, access_expires_at, expires_at FROM invitations
+			WHERE workspace_id = $1 AND accepted_at IS NULL AND declined_at IS NULL AND expires_at > $2 ORDER BY id`, m.WorkspaceID, now)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var x invite
-			if err := rows.Scan(&x.ID, &x.Role, &x.ExpiresAt); err != nil {
+			var limit sql.NullInt64
+			var ends sql.NullTime
+			var tools []byte
+			if err := rows.Scan(&x.ID, &x.Role, &x.Email, &tools, &limit, &ends, &x.ExpiresAt); err != nil {
 				return err
+			}
+			x.Tools = tools
+			if limit.Valid {
+				x.DailyLimit = &limit.Int64
+			}
+			if ends.Valid {
+				x.AccessExpiresAt = &ends.Time
 			}
 			invites = append(invites, x)
 		}
@@ -185,7 +245,7 @@ func (a *API) workspace(w http.ResponseWriter, r *http.Request, _ authn.Account,
 			seats++
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": m.PublicID, "name": m.Name, "role": m.Role,
+	writeJSON(w, http.StatusOK, map[string]any{"id": m.PublicID, "name": m.Name, "role": m.Role, "gateway": gw,
 		"plan": a.planView(m.Plan, seats), "members": members, "invites": invites})
 }
 
@@ -220,7 +280,7 @@ func (a *API) createInvite(w http.ResponseWriter, r *http.Request, _ authn.Accou
 		var taken int
 		if err := tx.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM principals WHERE workspace_id = $1 AND kind = 'member' AND status = 'active') +
-			(SELECT count(*) FROM invitations WHERE workspace_id = $1 AND accepted_at IS NULL AND expires_at > now())`,
+			(SELECT count(*) FROM invitations WHERE workspace_id = $1 AND accepted_at IS NULL AND declined_at IS NULL AND expires_at > now())`,
 			m.WorkspaceID).Scan(&taken); err != nil {
 			return err
 		}
@@ -244,9 +304,8 @@ func (a *API) createInvite(w http.ResponseWriter, r *http.Request, _ authn.Accou
 	writeJSON(w, http.StatusCreated, map[string]any{"url": a.SiteURL + "/invite#" + token, "role": in.Role, "expires_at": expires})
 }
 
-// acceptInvite: POST /api/v1/invites/accept {"token"}. Account-level: the
-// caller isn't a member yet. The workspace row is locked so two people can't
-// take the last seat at once.
+// acceptInvite: POST /api/v1/invites/accept {"token"}, from an invitation
+// link. Account-level: the caller isn't a member yet.
 func (a *API) acceptInvite(w http.ResponseWriter, r *http.Request, acct authn.Account) {
 	var in struct {
 		Token string `json:"token"`
@@ -254,6 +313,15 @@ func (a *API) acceptInvite(w http.ResponseWriter, r *http.Request, acct authn.Ac
 	if !readJSON(w, r, &in) {
 		return
 	}
+	a.accept(w, r, acct, `i.token_hash = $1`, hashToken(in.Token))
+}
+
+// accept takes up the invitation the where clause finds. The invitation and
+// workspace rows are locked, so two people can't take the last seat at once.
+// An invitation for an email address can be accepted only by an account with
+// that verified address; it brings the tools and limit it was shared with
+// (ADR-0007).
+func (a *API) accept(w http.ResponseWriter, r *http.Request, acct authn.Account, where string, args ...any) {
 	ctx := r.Context()
 	tx, err := a.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -262,18 +330,23 @@ func (a *API) acceptInvite(w http.ResponseWriter, r *http.Request, acct authn.Ac
 	}
 	defer tx.Rollback()
 	var (
-		invID, wsID int64
-		role, pub   string
-		expires     time.Time
-		accepted    sql.NullTime
-		p           plan.Workspace
-		paidUntil   sql.NullTime
+		invID, wsID, createdBy int64
+		role, pub, wsName      string
+		expires                time.Time
+		accepted, declined     sql.NullTime
+		email                  sql.NullString
+		toolsJSON              []byte
+		dailyLimit             sql.NullInt64
+		accessEnds             sql.NullTime
+		p                      plan.Workspace
+		paidUntil              sql.NullTime
 	)
-	err = tx.QueryRowContext(ctx, `SELECT i.id, i.workspace_id, i.role, i.expires_at, i.accepted_at,
-			w.public_id, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
+	err = tx.QueryRowContext(ctx, `SELECT i.id, i.workspace_id, i.role, i.created_by, i.expires_at, i.accepted_at, i.declined_at,
+			i.email, i.tools, i.daily_limit, i.access_expires_at, w.public_id, w.name, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
 		FROM invitations i JOIN workspaces w ON w.id = i.workspace_id
-		WHERE i.token_hash = $1 FOR UPDATE OF i, w`, hashToken(in.Token)).
-		Scan(&invID, &wsID, &role, &expires, &accepted, &pub, &p.TrialEndsAt, &p.PaidBlocks, &paidUntil)
+		WHERE `+where+` FOR UPDATE OF i, w`, args...).
+		Scan(&invID, &wsID, &role, &createdBy, &expires, &accepted, &declined, &email, &toolsJSON, &dailyLimit, &accessEnds,
+			&pub, &wsName, &p.TrialEndsAt, &p.PaidBlocks, &paidUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, "invitation not found")
 		return
@@ -283,37 +356,72 @@ func (a *API) acceptInvite(w http.ResponseWriter, r *http.Request, acct authn.Ac
 		return
 	}
 	p.PaidUntil = paidUntil.Time
-	if accepted.Valid || !a.Now().Before(expires) {
+	switch {
+	case accepted.Valid || declined.Valid || !a.Now().Before(expires):
 		writeErr(w, http.StatusGone, "this invitation has expired or was already used")
 		return
-	}
-	var existing int64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM principals WHERE workspace_id = $1 AND account_id = $2 AND status = 'active'`, wsID, acct.ID).Scan(&existing)
-	if err == nil {
-		writeJSON(w, http.StatusOK, map[string]string{"workspace": pub, "note": "already a member"})
+	case email.Valid && acct.Email == "":
+		writeErr(w, http.StatusForbidden, "this invitation is for an email address, and your sign-in didn't share a verified one; sign in with the address it was sent to")
+		return
+	case email.Valid && !strings.EqualFold(acct.Email, email.String):
+		writeErr(w, http.StatusForbidden, "this invitation is for a different email address; sign in with the address it was sent to")
 		return
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	var tools []shareTool
+	if err := json.Unmarshal(toolsJSON, &tools); err != nil {
 		a.fail(w, err)
-		return
-	}
-	// This invitation's own seat was reserved when it was created, so count
-	// members only.
-	var members int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM principals WHERE workspace_id = $1 AND kind = 'member' AND status = 'active'`, wsID).Scan(&members); err != nil {
-		a.fail(w, err)
-		return
-	}
-	if !p.CanAddMember(a.Now(), members) {
-		writeErr(w, http.StatusConflict, "this workspace has no free seats")
 		return
 	}
 	var pid int64
-	if err := tx.QueryRowContext(ctx, `INSERT INTO principals (workspace_id, kind, account_id, role) VALUES ($1, 'member', $2, $3)
-		ON CONFLICT (workspace_id, account_id) DO UPDATE SET status = 'active', role = EXCLUDED.role RETURNING id`,
-		wsID, acct.ID, role).Scan(&pid); err != nil {
+	var current string
+	err = tx.QueryRowContext(ctx, `SELECT id, role FROM principals WHERE workspace_id = $1 AND account_id = $2 AND status = 'active'`, wsID, acct.ID).Scan(&pid, &current)
+	switch {
+	case err == nil && !email.Valid:
+		writeJSON(w, http.StatusOK, map[string]string{"workspace": pub, "note": "already a member"})
+		return
+	case err == nil:
+		role = current // a share for someone already here changes their tools only
+	case errors.Is(err, sql.ErrNoRows):
+		// This invitation's own seat was reserved when it was created, so
+		// count members only.
+		var members int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM principals WHERE workspace_id = $1 AND kind = 'member' AND status = 'active'`, wsID).Scan(&members); err != nil {
+			a.fail(w, err)
+			return
+		}
+		if !p.CanAddMember(a.Now(), members) {
+			writeErr(w, http.StatusConflict, "this workspace has no free seats")
+			return
+		}
+		if err := tx.QueryRowContext(ctx, `INSERT INTO principals (workspace_id, kind, account_id, role) VALUES ($1, 'member', $2, $3)
+			ON CONFLICT (workspace_id, account_id) DO UPDATE SET status = 'active', role = EXCLUDED.role, daily_call_limit = NULL RETURNING id`,
+			wsID, acct.ID, role).Scan(&pid); err != nil {
+			a.fail(w, err)
+			return
+		}
+	default:
 		a.fail(w, err)
 		return
+	}
+	if email.Valid && role == "member" {
+		gwID, _, err := defaultGateway(ctx, tx, wsID, wsName)
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
+		var ends *time.Time
+		if accessEnds.Valid {
+			ends = &accessEnds.Time
+		}
+		var limit *int
+		if dailyLimit.Valid {
+			n := int(dailyLimit.Int64)
+			limit = &n
+		}
+		if err := applyShare(ctx, tx, wsID, pid, createdBy, gwID, tools, ends, limit); err != nil {
+			a.fail(w, err)
+			return
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE invitations SET accepted_by = $1, accepted_at = now() WHERE id = $2`, pid, invID); err != nil {
 		a.fail(w, err)

@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -348,7 +349,8 @@ func (s *Server) check(r *http.Request, q url.Values) authRequest {
 	err = s.DB.QueryRowContext(ctx, `SELECT id, status FROM principals WHERE workspace_id = $1 AND account_id = $2 AND kind = 'member'`,
 		a.workspaceID, acct.ID).Scan(&a.principalID, &status)
 	if err != nil || status != "active" {
-		a.page = "You're not a member of the workspace that owns this gateway."
+		a.page = fmt.Sprintf("You're not a member of workspace %q, which owns gateway %q. If someone shared it with you, accept the invitation in your console first, then connect again.",
+			a.workspace, a.gatewayName)
 		return a
 	}
 	if !a.gatewayPlan.GatewayAllowed(s.Now()) {
@@ -368,7 +370,8 @@ func (s *Server) check(r *http.Request, q url.Values) authRequest {
 		return a
 	}
 	if !allowed {
-		a.page = "You don't have access to this gateway (" + reason + "). Ask a workspace owner or admin."
+		a.page = fmt.Sprintf("You don't have access to gateway %q in workspace %q (%s). Ask an owner or admin of %q to share it with you.",
+			a.gatewayName, a.workspace, reason, a.workspace)
 		return a
 	}
 	a.consentParams = map[string]string{}

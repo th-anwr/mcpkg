@@ -15,6 +15,7 @@ var (
 	future  = now.Add(time.Hour)
 	alice   = Principal{ID: 1, Role: "owner", Active: true}
 	bob     = Principal{ID: 2, Role: "member", Active: true, Groups: []int64{10}}
+	carol   = Principal{ID: 4, Role: "admin", Active: true}
 	shared  = Gateway{ID: 100, Connections: map[int64]bool{1000: true}}
 	mine    = Gateway{ID: 200, Personal: true, OwnerID: 1, Connections: map[int64]bool{1000: true, 2000: true}}
 	wsConn  = Connection{ID: 1000, OwnerID: 1}
@@ -68,6 +69,14 @@ func TestDecide(t *testing.T) {
 		{"auditor cannot invoke", Principal{ID: 3, Role: "auditor", Active: true}, shared, wsConn, "search",
 			[]Grant{{ID: 14, PrincipalID: 3, GatewayID: 100}, {ID: 15, PrincipalID: 3, ConnectionID: 1000}}, false, ReasonAuditor, 0},
 		{"removed principal", Principal{ID: 2, Role: "member"}, shared, wsConn, "search", []Grant{bobUsesShared, bobUsesConn}, false, ReasonInactive, 0},
+		// ADR-0007: owners and admins need no grant in shared gateways.
+		{"owner uses a shared gateway without a grant", alice, shared, wsConn, "search", nil, true, ReasonAllowed, 0},
+		{"admin uses a connection someone else owns", carol, shared, wsConn, "delete_repo", nil, true, ReasonAllowed, 0},
+		{"a deny still stops an admin", carol, shared, wsConn, "search",
+			[]Grant{{ID: 16, Deny: true, PrincipalID: 4, ConnectionID: 1000, Tool: "search"}}, false, ReasonDenied, 16},
+		{"an admin still can't use another's personal gateway", carol, mine, wsConn, "search", nil, false, ReasonNoGatewayAccess, 0},
+		{"an admin still can't use another's personal connection", carol, Gateway{ID: 100, Connections: map[int64]bool{2000: true}}, ownConn, "search",
+			nil, false, ReasonPersonalConnection, 0},
 	}
 	for _, c := range cases {
 		d := Decide(Request{Principal: c.p, Gateway: c.gw, Connection: c.conn, Tool: c.tool, Now: now}, c.grants)
@@ -110,6 +119,10 @@ func TestEnterGateway(t *testing.T) {
 		{"personal: owner", alice, mine, nil, ReasonAllowed},
 		{"personal: others, even with a grant", bob, mine, []Grant{{ID: 32, PrincipalID: 2, GatewayID: 200}}, ReasonNoGatewayAccess},
 		{"auditor", Principal{ID: 3, Role: "auditor", Active: true}, shared, []Grant{{ID: 33, PrincipalID: 3, GatewayID: 100}}, ReasonAuditor},
+		{"owner, no grant", alice, shared, nil, ReasonAllowed},
+		{"admin, no grant", carol, shared, nil, ReasonAllowed},
+		{"admin denied", carol, shared, []Grant{{ID: 34, Deny: true, PrincipalID: 4, GatewayID: 100}}, ReasonDenied},
+		{"admin, someone's personal gateway", carol, mine, nil, ReasonNoGatewayAccess},
 	}
 	for _, c := range cases {
 		d := EnterGateway(c.p, c.gw, c.grants, now)

@@ -312,7 +312,8 @@ func (a *API) groupMember(add bool) memberHandler {
 }
 
 // createConnection registers a remote MCP server. Credentials are added
-// later, through custody (ADR-0002 step c); none are accepted here.
+// later, through custody (ADR-0002 step c); none are accepted here. A
+// workspace connection is put in the default gateway.
 func (a *API) createConnection(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
 	if m.Role == "auditor" {
 		writeErr(w, http.StatusForbidden, "auditors can't add connections")
@@ -355,8 +356,23 @@ func (a *API) createConnection(w http.ResponseWriter, r *http.Request, _ authn.A
 	var id int64
 	ctx := r.Context()
 	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `INSERT INTO connections (workspace_id, owner_id, scope, name, endpoint_url, custody_mode)
-			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, m.WorkspaceID, m.PrincipalID, in.Scope, name, in.EndpointURL, in.CustodyMode).Scan(&id)
+		if err := tx.QueryRowContext(ctx, `INSERT INTO connections (workspace_id, owner_id, scope, name, endpoint_url, custody_mode)
+			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, m.WorkspaceID, m.PrincipalID, in.Scope, name, in.EndpointURL, in.CustodyMode).Scan(&id); err != nil {
+			return err
+		}
+		if in.Scope != "workspace" {
+			return nil
+		}
+		// A workspace connection joins the default gateway (ADR-0007).
+		gw, _, err := defaultGateway(ctx, tx, m.WorkspaceID, m.Name)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO gateway_connections (workspace_id, gateway_id, connection_id) VALUES ($1, $2, $3)
+			ON CONFLICT DO NOTHING`, m.WorkspaceID, gw, id); err != nil {
+			return err
+		}
+		return bumpEpoch(ctx, tx, m.WorkspaceID)
 	})
 	if err != nil {
 		a.respondErr(w, err)
@@ -585,7 +601,14 @@ func (a *API) accessPreview(w http.ResponseWriter, r *http.Request, _ authn.Acco
 		ctx := r.Context()
 		err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
 			var err error
-			d, err = DecideCall(ctx, tx, m.WorkspaceID, in.PrincipalID, in.GatewayID, in.ConnectionID, in.Tool, a.Now())
+			if d, err = DecideCall(ctx, tx, m.WorkspaceID, in.PrincipalID, in.GatewayID, in.ConnectionID, in.Tool, a.Now()); err != nil || !d.Allowed || d.RequireApproval {
+				return err
+			}
+			// The same daily limit check as real calls, without holding a lock.
+			limit, err := DailyLimitReached(ctx, tx, m.WorkspaceID, in.PrincipalID, a.Now(), false)
+			if limit > 0 {
+				d = policy.Decision{Reason: ReasonDailyLimit}
+			}
 			return err
 		})
 		if err != nil {

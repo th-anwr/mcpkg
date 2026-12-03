@@ -284,6 +284,7 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Console = api
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 			s.Gateway.SiteURL = cfg.SiteURL
+			api.ListTools = s.Gateway.ToolInfos
 			s.OAuth = mcpauth.New(st.DB, s.Auth, cfg.SiteURL, log, s.renderConsent)
 		}
 	}

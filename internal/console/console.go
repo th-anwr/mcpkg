@@ -36,7 +36,10 @@ type API struct {
 	Log     *slog.Logger
 	Now     func() time.Time
 	Custody *custody.ServerKey // nil when CUSTODY_KEY is unset: credentials can't be stored
-	mux     *http.ServeMux
+	// ListTools lists a connection's upstream tools for the share dialog. The
+	// gateway provides it; nil turns the tool picker off.
+	ListTools func(ctx context.Context, workspaceID, connectionID int64) ([]ToolInfo, error)
+	mux       *http.ServeMux
 }
 
 // New returns nil when there is no database or sign-in is off.
@@ -52,6 +55,7 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API
 	a.mux.HandleFunc("POST /api/v1/invites/accept", a.signedIn(a.acceptInvite))
 	a.accessRoutes()
 	a.callRoutes()
+	a.sharingRoutes()
 	return a
 }
 

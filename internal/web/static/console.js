@@ -17,7 +17,7 @@
     s = String(s || '').trim();
     if (!s) return 'Something went wrong.';
     const words = { endpoint_url: 'endpoint URL', header_name: 'header name', principal_id: 'member', group_id: 'group',
-      gateway_id: 'gateway', connection_id: 'connection', tool_mode: 'tool listing' };
+      gateway_id: 'gateway', connection_id: 'connection', tool_mode: 'tool listing', daily_limit: 'daily limit' };
     s = s.replace(/\b[a-z]+_[a-z_]+\b/g, (w) => words[w] || w);
     s = s[0].toUpperCase() + s.slice(1);
     return /[.!?]$/.test(s) ? s : s + '.';
@@ -90,6 +90,7 @@
     activity: ['M3 12h4l3-8 4 16 3-8h4'],
     terminal: ['M4 17l6-5-6-5', 'M12 19h8'],
     apps: ['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M16.5 13v7', 'M13 16.5h7'],
+    inbox: ['M3 13h5l2 3h4l2-3h5', 'M5.5 5h13L21 13v6H3v-6z'],
   };
   function icon(name, extra) {
     const s = document.createElementNS(SVG, 'svg');
@@ -118,6 +119,10 @@
   const initial = (s) => (String(s || '').trim()[0] || '?').toUpperCase();
   const money = (cents) => 'US$' + (cents / 100).toFixed(0);
   const daysLeft = (s) => Math.max(0, Math.ceil((new Date(s).getTime() - Date.now()) / 86400000));
+  const hoursLeft = (s) => {
+    const n = Math.round((new Date(s).getTime() - Date.now()) / 3600000);
+    return n >= 1 ? plural(n, 'hour') : 'under an hour';
+  };
   function ago(s) {
     if (!s) return 'Never';
     const min = (Date.now() - new Date(s).getTime()) / 60000;
@@ -318,19 +323,18 @@
 
   /* ---------- State and routing ---------- */
 
-  const S = { me: null, id: '', d: null, check: null };
+  const S = { me: null, id: '', d: null, check: null, invites: [] };
   let lastKey = '';
 
   function findMe(ws) {
-    const a = (S.me && S.me.account) || {};
-    let c = ws.members.filter((m) => m.kind !== 'service' && m.role === ws.role);
-    if (a.email) {
-      const byEmail = c.filter((m) => m.email === a.email);
-      if (byEmail.length) c = byEmail;
-    }
-    if (c.length > 1 && a.name) c = c.filter((m) => m.name === a.name);
-    return c.length === 1 ? c[0].id : 0;
+    const me = ws.members.find((m) => m.you);
+    return me ? me.id : 0;
   }
+
+  // Advanced controls (more gateways, groups, rules and checks) stay out of
+  // the way until someone turns them on in Settings (ADR-0007).
+  const advanced = () => { try { return localStorage.getItem('mcpkg-advanced') === '1'; } catch (e) { return false; } };
+  const setAdvanced = (on) => { try { localStorage.setItem('mcpkg-advanced', on ? '1' : '0'); } catch (e) { /* private mode */ } };
 
   async function loadWorkspace(id) {
     const base = '/workspaces/' + encodeURIComponent(id);
@@ -350,6 +354,8 @@
     d.connName = (cid) => (d.conns[cid] ? d.conns[cid].name : 'Connection ' + cid);
     d.gwName = (gid) => (d.gws[gid] ? d.gws[gid].name : 'Gateway ' + gid);
     d.groupName = (gid) => (d.groups[gid] ? d.groups[gid].name : 'Group ' + gid);
+    // d.gw is the workspace's default gateway: the URL everyone connects with.
+    d.gw = ws.gateway ? Object.assign({ name: ws.name, kind: 'shared', connections: [] }, d.gws[ws.gateway.id] || {}, ws.gateway) : null;
     S.d = d;
   }
 
@@ -378,8 +384,21 @@
   async function route() {
     const r = parseHash();
     try {
-      if (!S.me) S.me = await api('GET', '/me');
+      if (!S.me) {
+        S.me = await api('GET', '/me');
+        S.invites = (await api('GET', '/invites')).invites || [];
+      }
+      if (r.ws === 'shared') {
+        S.id = '';
+        S.d = null;
+        await renderShared();
+        return;
+      }
       if (!r.ws || r.ws === 'all') {
+        if (!r.ws && !S.me.workspaces.length && S.invites.length) {
+          location.replace('#shared');
+          return;
+        }
         if (!r.ws && S.me.workspaces.length === 1) {
           location.replace('#' + encodeURIComponent(S.me.workspaces[0].id));
           return;
@@ -402,8 +421,8 @@
   }
 
   const PAGES = {
-    overview: ['Overview', pageOverview], connections: ['Connections', pageConnections], gateways: ['Gateways', pageGateways],
-    access: ['Access', pageAccess], clients: ['Clients', pageClients], usage: ['Usage', pageUsage], settings: ['Settings', pageSettings],
+    overview: ['Overview', pageOverview], connections: ['Servers', pageConnections], people: ['People', pagePeople], gateways: ['Gateways', pageGateways],
+    access: ['Access rules', pageAccess], clients: ['Clients', pageClients], usage: ['Usage', pageUsage], settings: ['Settings', pageSettings],
   };
 
   function render(navigated) {
@@ -411,7 +430,7 @@
     const [title, page] = PAGES[r.page] || PAGES.overview;
     renderSidebar(PAGES[r.page] ? r.page : 'overview');
     const m = main();
-    m.replaceChildren(h('div', { class: 'app-inner' }, page(r.sub)));
+    m.replaceChildren(h('div', { class: 'app-inner' }, inviteBanner(), gatewayBar(), page(r.sub)));
     document.title = title + ' · ' + S.d.ws.name + ' · ' + SITE;
     const key = r.ws + '/' + r.page + '/' + r.sub;
     if (navigated && lastKey && key !== lastKey) {
@@ -465,18 +484,19 @@
     const item = (pg, label, ic, count) => h('a', { class: 'nav-link', href: link(pg), 'aria-current': page === pg ? 'page' : null },
       icon(ic), h('span', {}, label), count ? h('span', { class: 'count' }, String(count)) : null);
     const activeTokens = d.tokens.filter((t) => !t.revoked && new Date(t.expires_at).getTime() > Date.now()).length;
+    const adv = advanced();
     const nav = h('nav', { class: 'sb-nav', 'aria-label': 'Workspace sections' },
       item('overview', 'Overview', 'overview'),
-      h('div', { class: 'nav-group' }, 'Build'),
-      item('connections', 'Connections', 'plug', d.access.connections.length),
-      item('gateways', 'Gateways', 'gateway', d.access.gateways.length),
-      h('div', { class: 'nav-group' }, 'Govern'),
-      item('access', 'Access', 'shield'),
+      h('div', { class: 'nav-group' }, 'Share'),
+      item('connections', 'Servers', 'plug', d.access.connections.length),
+      item('people', 'People', 'users', d.ws.members.filter((m) => m.kind === 'member').length),
+      h('div', { class: 'nav-group' }, 'Use'),
       item('clients', 'Clients', 'key', activeTokens + d.apps.length),
-      h('div', { class: 'nav-group' }, 'Monitor'),
       item('usage', 'Usage', 'chart'),
+      adv ? [h('div', { class: 'nav-group' }, 'Advanced'), item('gateways', 'Gateways', 'gateway', d.access.gateways.length), item('access', 'Access rules', 'shield')] : null,
       h('div', { class: 'nav-group' }, 'Workspace'),
-      item('settings', 'Settings', 'settings'));
+      item('settings', 'Settings', 'settings'),
+      sharedLink(false));
     const plan = h('div', { class: 'plan-card' },
       h('div', { class: 'plan-title' }, h('span', {}, planTitle(p)),
         p.state === 'trial' ? pill(plural(daysLeft(p.trial_ends_at), 'day') + ' left', 'accent') : null),
@@ -484,9 +504,18 @@
     sidebar().replaceChildren(switcher, nav, h('div', { class: 'sb-bottom' }, plan, accountBlock()));
   }
 
-  function renderSidebarLite() {
+  // sharedLink is the account-level "Shared with me" page, with a count of
+  // invitations waiting.
+  function sharedLink(current) {
+    const n = (S.invites || []).length;
+    return h('a', { class: 'nav-link', href: '#shared', 'aria-current': current ? 'page' : null },
+      icon('inbox'), h('span', {}, 'Shared with me'), n ? h('span', { class: 'count', title: plural(n, 'invitation') + ' waiting' }, String(n)) : null);
+  }
+
+  function renderSidebarLite(page) {
     const nav = h('nav', { class: 'sb-nav', 'aria-label': 'Workspaces' },
-      h('a', { class: 'nav-link', href: '#all', 'aria-current': 'page' }, icon('workspace'), h('span', {}, 'All workspaces')));
+      h('a', { class: 'nav-link', href: '#all', 'aria-current': page === 'shared' ? null : 'page' }, icon('workspace'), h('span', {}, 'All workspaces')),
+      sharedLink(page === 'shared'));
     sidebar().replaceChildren(nav, h('div', { class: 'sb-bottom' }, accountBlock()));
   }
 
@@ -503,7 +532,7 @@
           h('div', {}, h('b', {}, w.name), h('span', { class: 'cell-sub' }, cap(w.role)))),
         h('div', { class: 'ws-card-meta' }, pill(planTitle(w.plan), planKind(w.plan)), pill(w.plan.seats_used + ' of ' + w.plan.seat_limit + ' seats')))))
       : card({ body: empty('workspace', 'Create your first workspace', 'A workspace holds your connections, gateways, members and rules. Free for 30 days for up to 10 members; after that, US$5 a month for every 10 members.', btn('New workspace', { ic: 'plus', onclick: newWorkspaceDialog })) });
-    main().replaceChildren(h('div', { class: 'app-inner' }, stack(
+    main().replaceChildren(h('div', { class: 'app-inner' }, inviteBanner(), stack(
       pageHead('Workspaces', 'Signed in as ' + (S.me.account.name || S.me.account.email) + ' with ' + providerName(S.me.account.provider) + '.', list.length ? [create] : []), body)));
   }
 
@@ -523,38 +552,63 @@
 
   /* ---------- Overview ---------- */
 
+  // gatewayBar puts the workspace's gateway URL at the top of every page.
+  function gatewayBar() {
+    const d = S.d, g = d.gw;
+    if (!g) return null;
+    return h('div', { class: 'gw-bar' },
+      h('span', { class: 'gw-bar-label' }, icon('gateway'), h('span', {}, 'Gateway URL')),
+      copyField(g.url, 'gateway URL'),
+      h('div', { class: 'gw-bar-actions' }, btn('Connect', { kind: 'secondary', size: 'sm', onclick: connectDialog })));
+  }
+
+  function inviteBanner() {
+    const n = (S.invites || []).length;
+    if (!n) return null;
+    return h('div', { class: 'alert info banner' }, icon('info'),
+      h('p', {}, h('b', {}, (n === 1 ? 'Someone shared a gateway with you. ' : n + ' gateways were shared with you. ')),
+        'Accept within 24 hours: ', h('a', { href: '#shared' }, 'review ' + (n === 1 ? 'the invitation' : 'them')), '.'));
+  }
+
+  function connectDialog() {
+    const d = S.d, g = d.gw;
+    const ui = openDialog({
+      title: 'Connect a client', desc: 'Everyone uses this same URL. Each person signs in as themselves, so they get only what was shared with them.',
+      body: h('div', { class: 'form-grid' },
+        block('Gateway URL', copyField(g.url, 'gateway URL')),
+        h('div', { class: 'connect-grid' },
+          h('div', {}, h('b', {}, 'claude.ai and Claude Desktop'),
+            h('p', { class: 'field-hint' }, 'Settings → Connectors → Add custom connector. Paste the URL, sign in to ' + SITE + ', then click Allow.')),
+          h('div', {}, h('b', {}, 'Claude Code, Cursor and others'),
+            h('p', { class: 'field-hint' }, 'Create a token and send it as an Authorization: Bearer header.'),
+            d.auditor ? null : btn('Create token', { kind: 'secondary', size: 'sm', ic: 'key', onclick: () => { ui.close(); tokenDialog(g); } })))),
+    });
+  }
+
   function setupSteps() {
-    const d = S.d, a = d.access;
-    const grants = a.grants || [];
-    const steps = [
-      { done: a.connections.length > 0, title: 'Add a connection', text: 'A remote MCP server, by its HTTPS endpoint.', label: 'Add connection', go: connectionDialog },
-      { done: a.connections.some((c) => c.status === 'ready'), title: 'Save its credential', text: 'A bearer token or header, or mark it as needing none.', label: 'Open connections', href: link('connections') },
-      { done: a.gateways.some((g) => g.connections.length > 0), title: 'Put it in a gateway', text: 'A gateway is one MCP URL for a set of connections.', label: 'Open gateways', href: link('gateways') },
-      {
-        done: a.gateways.some((g) => g.kind === 'personal' && g.connections.length > 0) || grants.some((g) => g.effect === 'allow' && g.gateway_id && !g.connection_id),
-        title: 'Allow access', text: d.manager ? 'Shared gateways need an access rule, even for owners. Personal gateways are yours already.' : 'Ask an owner or admin for access, or use a personal gateway.',
-        label: 'Add a rule', href: d.manager ? link('access', 'rules') : null,
-      },
-      { done: d.tokens.some((t) => !t.revoked) || d.apps.length > 0, title: 'Connect a client', text: 'Add the MCP URL to claude.ai, or create a token for Claude Code or Cursor.', label: 'Connect', href: link('gateways') },
+    const d = S.d, a = d.access, inGw = a.connections.filter((c) => d.gw && d.gw.connections.includes(c.id));
+    return [
+      { done: inGw.length > 0, title: 'Add an MCP server', text: 'A remote MCP server, by its HTTPS endpoint. It goes into this workspace’s gateway.', label: 'Add server', go: connectionDialog },
+      { done: inGw.some((c) => c.status === 'ready'), title: 'Save its credential', text: 'A bearer token or header, or mark it as needing none. It is sealed and never shown again.', label: 'Open servers', href: link('connections') },
+      { done: d.tokens.some((t) => !t.revoked) || d.apps.length > 0, title: 'Connect your client', text: 'Add the gateway URL to claude.ai, or create a token for Claude Code or Cursor. As an ' + d.ws.role + ', you can use every tool.', label: 'Connect', go: connectDialog },
+      { done: d.ws.members.some((m) => m.kind === 'member' && !m.you) || (d.ws.invites || []).length > 0, title: 'Share with someone', text: 'Their email, the tools they may call, and an optional daily limit. They accept within 24 hours.', label: 'Share', go: () => shareDialog() },
     ];
-    return steps;
   }
 
   function pageOverview() {
     const d = S.d, a = d.access, p = d.ws.plan;
     const ready = a.connections.filter((c) => c.status === 'ready').length;
-    const shared = a.gateways.filter((g) => g.kind === 'shared').length;
     const calls = d.usage.reduce((n, u) => n + u.calls, 0);
     const est = d.usage.reduce((n, u) => n + u.est_tokens, 0);
     const out = [pageHead(d.ws.name, cap(d.ws.role) + ' · ' + planTitle(p) + (p.state === 'trial' ? ' until ' + fmtDate(p.trial_ends_at) : ''),
-      d.auditor ? [] : [btn('Add connection', { kind: 'secondary', ic: 'plus', onclick: connectionDialog }), btn('Create gateway', { ic: 'plus', onclick: gatewayDialog })])];
-    if (!d.auditor) {
+      d.manager ? [btn('Add server', { kind: 'secondary', ic: 'plus', onclick: connectionDialog }), btn('Share', { ic: 'users', onclick: () => shareDialog() })] : [])];
+    if (d.manager) {
       const steps = setupSteps();
       const done = steps.filter((s) => s.done).length;
-      if (done < steps.length) {
+      if (steps.slice(0, 3).some((s) => !s.done)) {
         let firstOpen = true;
         out.push(card({
-          title: 'Get started', desc: 'Five steps to your first tool call through ' + SITE + '.',
+          title: 'Get started', desc: 'Four steps to your first tool call through ' + SITE + '.',
           actions: [h('span', { class: 'progress-label' }, done + ' of ' + steps.length + ' done')],
           body: h('ol', { class: 'checklist' }, steps.map((s, i) => {
             let action = null;
@@ -569,37 +623,279 @@
           })),
         }));
       }
+    } else if (!d.auditor) {
+      const me = d.ws.members.find((m) => m.you);
+      out.push(card({
+        title: 'Your access', desc: 'What was shared with you here. Connect with the gateway URL above.',
+        actions: [btn('Connect', { size: 'sm', onclick: connectDialog })],
+        body: cardBody(h('dl', { class: 'kv-rows' }, kvRow('You can call', accessSummary(me)), me ? kvRow('Calls today', callsCell(me)) : null)),
+      }));
     }
     const stat = (ic, hue, label, value, sub) => h('div', { class: 'card stat' },
       h('div', { class: 'stat-label' }, h('span', { class: 'stat-icon hue-' + hue }, icon(ic)), label),
       h('div', { class: 'stat-value' }, String(value)), h('div', { class: 'stat-sub' }, sub));
     out.push(h('div', { class: 'stat-grid' },
-      stat('plug', 'indigo', 'Connections', ready + ' / ' + a.connections.length, 'ready to use'),
-      stat('gateway', 'violet', 'Gateways', a.gateways.length, shared + ' shared · ' + (a.gateways.length - shared) + ' personal'),
-      stat('users', 'pink', 'Members', p.seats_used + ' / ' + p.seat_limit, 'seats used'),
-      stat('activity', 'orange', 'Calls', fmtNum(calls), 'last ' + d.days + ' days · ~' + fmtNum(est) + ' tokens')));
+      stat('plug', 'indigo', 'Servers', ready + ' / ' + a.connections.length, 'ready to use'),
+      stat('users', 'pink', 'People', p.seats_used + ' / ' + p.seat_limit, 'seats used'),
+      stat('activity', 'orange', 'Calls', fmtNum(calls), 'last ' + d.days + ' days'),
+      stat('chart', 'violet', 'Est. tokens', '~' + fmtNum(est), 'MCP payload, not a bill')));
 
-    const gws = a.gateways;
-    const gwCard = card({
-      title: 'Gateways', desc: 'Each gateway is one MCP URL.', actions: gws.length ? [linkBtn('View all', link('gateways'), 'ghost', 'chevronRight')] : [],
-      body: gws.length
-        ? cardBody(h('div', { class: 'kv-rows' }, gws.slice(0, 4).map((g) => h('div', { class: 'gw-mini' },
-          h('div', { class: 'gw-mini-top' }, h('b', {}, g.name), pill(g.kind === 'shared' ? 'Shared' : 'Personal', g.kind === 'shared' ? 'accent' : ''),
-            h('span', { class: 'muted small' }, plural(g.connections.length, 'connection'))), copyField(mcpURL(g), 'MCP URL')))))
-        : empty('gateway', 'No gateways yet', 'Create one to get an MCP URL for your clients.', d.auditor ? null : btn('Create gateway', { size: 'sm', ic: 'plus', onclick: gatewayDialog })),
+    const people = d.ws.members.filter((m) => m.kind === 'member');
+    const peopleCard = card({
+      title: 'People', desc: 'Who can call what through the gateway.', actions: [linkBtn('View all', link('people'), 'ghost', 'chevronRight')],
+      body: cardBody(h('div', { class: 'kv-rows' }, people.slice(0, 5).map((m) => h('div', { class: 'gw-mini' },
+        h('div', { class: 'gw-mini-top' }, personCell(m)), m.you || d.manager || d.auditor ? accessSummary(m) : null)))),
     });
     const recent = [...d.usage].sort((x, y) => y.day.localeCompare(x.day) || y.calls - x.calls).slice(0, 6);
     const usageCard = card({
-      title: 'Recent calls', desc: 'Per day, member and tool.', actions: recent.length ? [linkBtn('View usage', link('usage'), 'ghost', 'chevronRight')] : [],
+      title: 'Recent calls', desc: 'Per day, person and tool.', actions: recent.length ? [linkBtn('View usage', link('usage'), 'ghost', 'chevronRight')] : [],
       body: recent.length
         ? dtable([{ label: 'Tool', cls: 'wrap' }, { label: 'Outcome' }, { label: 'Calls', cls: 'num' }],
           recent.map((u) => [h('div', {}, h('span', { class: 'mono cell-main' }, u.tool),
             h('span', { class: 'cell-sub' }, d.memberName(u.principal_id) + ' · ' + d.connName(u.connection_id) + ' · ' + fmtDay(u.day))),
           outcome(u.state), fmtNum(u.calls)]))
-        : empty('activity', 'No calls yet', 'Calls through your gateways appear here as they happen.'),
+        : empty('activity', 'No calls yet', 'Calls through the gateway appear here as they happen.'),
     });
-    out.push(h('div', { class: 'grid-2' }, gwCard, usageCard));
+    out.push(h('div', { class: 'grid-2' }, peopleCard, usageCard));
     return stack(out);
+  }
+
+  /* ---------- People and sharing (ADR-0007) ---------- */
+
+  // personCell shows "You" for the signed-in person, with their email.
+  function personCell(m) {
+    const name = m.name || m.email || 'Member ' + m.id;
+    const sub = m.email || (m.you ? name : '');
+    return h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(name)),
+      h('span', {}, h('span', { class: 'cell-main' }, m.you ? 'You' : name), sub ? h('span', { class: 'cell-sub' }, sub) : null));
+  }
+
+  // toolChips lists shared tools: [{ connection_id, tool }], '' meaning all.
+  function toolChips(tools) {
+    const d = S.d;
+    if (!tools || !tools.length) return muted('Nothing shared yet');
+    return h('div', { class: 'chip-row' }, tools.map((t) => h('span', { class: 'chip', title: t.expires_at ? 'Until ' + fmtDateTime(t.expires_at) : null },
+      t.tool ? h('code', {}, t.tool) : 'All tools', ' · ' + (t.connection || d.connName(t.connection_id)))));
+  }
+
+  function accessSummary(m) {
+    if (!m) return muted('—');
+    if (m.kind === 'service') return muted('Service credential');
+    if (m.role === 'owner' || m.role === 'admin') return pill('Every tool', 'accent');
+    if (m.role === 'auditor') return muted('Sees usage; can’t call tools');
+    return toolChips(m.tools);
+  }
+
+  function callsCell(m) {
+    const lim = m.daily_call_limit;
+    return h('div', {}, h('span', { class: 'cell-main' }, fmtNum(m.calls_today) + (lim ? ' of ' + fmtNum(lim) : '')),
+      h('span', { class: 'cell-sub' }, lim ? 'Resets at 00:00 UTC' : 'No daily limit'));
+  }
+
+  function pagePeople() {
+    const d = S.d, p = d.ws.plan;
+    const actions = [];
+    if (d.manager) actions.push(btn('Share', { ic: 'plus', onclick: () => shareDialog() }));
+    if (d.manager && advanced()) actions.push(btn('Invite with a role', { kind: 'secondary', onclick: inviteDialog }));
+    const visible = (m) => d.manager || d.auditor || m.you;
+    const cols = [{ label: 'Person' }, { label: 'Role' }, { label: 'Can call', cls: 'wrap' }, { label: 'Calls today' }];
+    if (d.manager) cols.push({ label: '', cls: 'act' });
+    const rows = d.ws.members.map((m) => {
+      const row = [personCell(m), pill(m.kind === 'service' ? 'Service' : cap(m.role), m.role === 'owner' ? 'accent' : ''),
+        visible(m) ? accessSummary(m) : muted('—'), visible(m) && m.kind === 'member' ? callsCell(m) : muted('—')];
+      if (d.manager) row.push(personActions(m));
+      return row;
+    });
+    const parts = [card({
+      title: 'People', desc: p.seats_used + ' of ' + p.seat_limit + ' seats used. Owners and admins use every tool; everyone else uses what you share with them.',
+      body: dtable(cols, rows, 'People'),
+    })];
+    const invites = d.ws.invites || [];
+    if (d.manager && invites.length) {
+      parts.push(card({
+        title: 'Waiting to accept', desc: 'An invitation is open for 24 hours, and only for its email address. Its seat is held until then.',
+        body: dtable([{ label: 'Invited' }, { label: 'Can call', cls: 'wrap' }, { label: 'Daily limit' }, { label: 'Expires' }, { label: '', cls: 'act' }],
+          invites.map((i) => [
+            i.email ? h('span', { class: 'cell-main' }, i.email) : h('div', {}, h('span', { class: 'cell-main' }, 'Invite link'), h('span', { class: 'cell-sub' }, 'Joins as ' + i.role)),
+            i.email ? toolChips(i.tools) : muted('—'),
+            i.daily_limit ? fmtNum(i.daily_limit) + ' a day' : muted('No limit'),
+            h('span', { title: fmtDateTime(i.expires_at) }, 'In ' + hoursLeft(i.expires_at)),
+            btn('Cancel', {
+              kind: 'danger-ghost', size: 'sm', aria: 'Cancel the invitation' + (i.email ? ' for ' + i.email : ''),
+              onclick: (ev) => act(() => api('DELETE', d.base + '/invites/' + i.id), 'Invitation cancelled.', ev.currentTarget),
+            }),
+          ]), 'Open invitations'),
+      }));
+    }
+    parts.push(card({
+      title: 'Roles', body: cardBody(h('dl', { class: 'kv-rows' },
+        kvRow('Owner', h('span', {}, 'Everything: every tool, sharing, limits, and inviting admins.')),
+        kvRow('Admin', h('span', {}, 'Every tool; manages servers, sharing and limits.')),
+        kvRow('Member', h('span', {}, 'Calls only the tools shared with them, within their daily limit.')),
+        kvRow('Auditor', h('span', {}, 'Sees the workspace and its usage; cannot call tools.')))),
+    }));
+    return stack(pageHead('People', 'Share the gateway by email, pick the tools each person may call, and set daily limits.', actions), parts);
+  }
+
+  function personActions(m) {
+    const d = S.d;
+    if (m.you || m.role === 'owner') return null;
+    const name = m.name || m.email || 'this member';
+    const out = [];
+    if (m.kind === 'member' && m.role === 'member') out.push(btn('Edit access', { kind: 'secondary', size: 'sm', aria: 'Edit access for ' + name, onclick: () => shareDialog({ member: m }) }));
+    if (m.kind === 'member' && m.role !== 'auditor') out.push(btn('Limit', { kind: 'ghost', size: 'sm', aria: 'Daily limit for ' + name, onclick: () => limitDialog(m) }));
+    if (m.role !== 'admin' || d.ws.role === 'owner') {
+      out.push(btn('Remove', {
+        kind: 'danger-ghost', size: 'sm', aria: 'Remove ' + name,
+        onclick: () => confirmDialog({
+          title: 'Remove ' + name + '?', confirm: 'Remove', ok: name + ' was removed.',
+          text: name + ' loses access at once: their tools, tokens and connected apps stop working. You can share with them again later.',
+          run: () => api('DELETE', d.base + '/members/' + m.id),
+        }),
+      }));
+    }
+    return h('div', { class: 'row-actions' }, out);
+  }
+
+  function limitDialog(m) {
+    const name = m.name || m.email || 'this member';
+    openDialog({
+      title: 'Daily limit for ' + name, desc: 'Calls through this workspace’s gateways per day. The count resets at 00:00 UTC.',
+      body: h('div', { class: 'form-grid' }, field('Calls per day', input('limit', { type: 'number', min: '1', max: '1000000', step: '1', inputmode: 'numeric', placeholder: 'No limit', value: m.daily_call_limit ? String(m.daily_call_limit) : '' }), { hint: 'Leave it empty for no limit.' })),
+      submit: 'Save limit',
+      onSubmit: async (v) => {
+        await api('PATCH', S.d.base + '/members/' + m.id, { daily_call_limit: v.limit ? +v.limit : null });
+        await refresh(v.limit ? 'Limit saved for ' + name + '.' : name + ' has no daily limit now.');
+      },
+    });
+  }
+
+  // shareDialog shares the gateway with an email address, or changes what a
+  // member may call (o.member). Tools come from each server's own tool list,
+  // so people pick names instead of typing them.
+  function shareDialog(o) {
+    o = o || {};
+    const d = S.d, gw = d.gw;
+    const editing = o.member || null;
+    const conns = gw ? gw.connections.map((cid) => d.conns[cid]).filter(Boolean) : [];
+    if (!conns.length) {
+      const ui = openDialog({
+        title: 'Share the gateway',
+        body: empty('plug', 'Add a server first', 'Add an MCP server and its credential; then you can share its tools.',
+          btn('Add server', { ic: 'plus', onclick: () => { ui.close(); connectionDialog(); } })),
+      });
+      return;
+    }
+    const current = {};
+    for (const t of (editing && editing.tools) || []) (current[t.connection_id] = current[t.connection_id] || []).push(t.tool);
+    const groups = conns.map((c) => toolGroup(c, current[c.id]));
+    const search = input('tool_search', { type: 'search', placeholder: 'Search tools', spellcheck: 'false', 'aria-label': 'Search tools' });
+    search.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.preventDefault(); });
+    search.addEventListener('input', () => groups.forEach((g) => g.filter(search.value.trim().toLowerCase())));
+    const name = editing ? editing.name || editing.email || 'this member' : '';
+    const ends = [['0', 'Never'], ['1', 'In 1 day'], ['7', 'In 7 days'], ['30', 'In 30 days'], ['90', 'In 90 days']];
+    const until = editing && (editing.tools || []).map((t) => t.expires_at).filter(Boolean).sort()[0];
+    if (until) ends.unshift(['keep', 'Keep: ' + fmtDate(until)]);
+    openDialog({
+      title: editing ? 'Access for ' + name : 'Share the gateway',
+      desc: editing ? 'Choose what ' + name + ' may call. Saving replaces what they have now.'
+        : 'They connect with the same gateway URL but can call only the tools you pick. They have 24 hours to accept.',
+      wide: true,
+      body: h('div', { class: 'form-grid' },
+        editing ? null : field('Email', input('email', { type: 'email', required: true, maxlength: '254', placeholder: 'name@example.com', spellcheck: 'false' }), { hint: 'They accept by signing in with this address.' }),
+        block('Tools', h('div', { class: 'tool-picker' }, search, groups.map((g) => g.el))),
+        h('div', { class: 'form-row' },
+          field('Daily call limit', input('daily_limit', { type: 'number', min: '1', max: '1000000', step: '1', inputmode: 'numeric', placeholder: 'No limit', value: editing && editing.daily_call_limit ? String(editing.daily_call_limit) : '' }), { optional: true, hint: 'Resets at 00:00 UTC.' }),
+          field('Access ends', select('expires', ends, { value: ends[0][0] })))),
+      submit: editing ? 'Save access' : 'Share',
+      onSubmit: async (v, ui) => {
+        const tools = groups.flatMap((g) => g.value());
+        if (!tools.length) throw new Error('Pick at least one tool, or All tools for a server.');
+        const body = { tools, daily_limit: v.daily_limit ? +v.daily_limit : null };
+        if (v.expires !== 'keep') body.expires_in_days = +v.expires || 0; // left out, the current end stays
+        if (editing) body.principal_id = editing.id; else body.email = v.email.trim();
+        const r = await api('POST', d.base + '/shares', body);
+        if (r.status === 'updated') {
+          await refresh(editing ? 'Access saved for ' + name + '.' : 'They are already a member, so their access changed at once.');
+          return false;
+        }
+        await refresh(); // the dialog itself shows the result
+        ui.show(h('div', { class: 'form-grid' },
+          h('div', { class: 'alert ok' }, icon('ok'), h('p', {}, 'Shared with ' + r.email + '. They have 24 hours to accept.')),
+          h('p', {}, 'They see the invitation in ' + SITE + ' when they sign in with that address. You can also send them this link; it works once, and only for that address.'),
+          copyField(r.url, 'invitation link'),
+          h('p', { class: 'field-hint' }, 'Once they accept, they connect with the gateway URL ', h('code', {}, gw.url), '.')));
+        return true;
+      },
+    });
+  }
+
+  // toolGroup is one server's tools in the share dialog. cur lists the tools
+  // shared now, '' meaning all of them.
+  function toolGroup(c, cur) {
+    const d = S.d;
+    cur = cur || [];
+    const keep = cur.filter((t) => t !== '');
+    const all = h('input', { type: 'checkbox', checked: cur.includes('') });
+    const list = h('div', { class: 'tool-list' }, h('p', { class: 'tool-note muted' }, c.status === 'ready' ? 'Loading tools…' : 'Save this server’s credential to see its tools. You can still share all of them.'));
+    const readOnly = h('button', { type: 'button', class: 'btn ghost sm', hidden: true }, 'Read-only only');
+    const el = h('div', { class: 'tool-group' },
+      h('div', { class: 'tool-group-head' }, h('b', {}, c.name), h('div', { class: 'tool-group-actions' }, readOnly, h('label', { class: 'tool-all' }, all, 'All tools'))), list);
+    let boxes = [];
+    let loaded = false;
+    let query = '';
+    const sync = () => {
+      for (const b of boxes) b.box.disabled = all.checked;
+      list.classList.toggle('all-on', all.checked);
+    };
+    const filter = (q) => {
+      query = q;
+      let shown = 0;
+      for (const b of boxes) {
+        b.row.hidden = !!q && !b.text.includes(q);
+        if (!b.row.hidden) shown++;
+      }
+      el.hidden = !!q && !shown && !c.name.toLowerCase().includes(q);
+    };
+    all.addEventListener('change', sync);
+    readOnly.addEventListener('click', () => {
+      all.checked = false;
+      for (const b of boxes) b.box.checked = !!b.tool.read_only;
+      sync();
+    });
+    if (c.status === 'ready') {
+      api('GET', d.base + '/connections/' + c.id + '/tools').then((r) => {
+        const tools = (r && r.tools) || [];
+        loaded = true;
+        if (!tools.length) {
+          list.replaceChildren(h('p', { class: 'tool-note muted' }, 'This server lists no tools right now.'));
+          return;
+        }
+        boxes = tools.map((t) => {
+          const box = h('input', { type: 'checkbox', checked: cur.includes(t.name) });
+          const about = t.title && t.description ? t.title + ': ' + t.description : t.title || t.description;
+          const row = h('label', { class: 'tool-row' }, box, h('span', { class: 'tool-meta' },
+            h('span', { class: 'tool-name' }, h('code', {}, t.name), t.read_only ? pill('Read-only', 'ok') : null, t.destructive ? pill('Destructive', 'bad') : null),
+            about ? h('small', {}, about) : null));
+          return { tool: t, box, row, text: (t.name + ' ' + (t.title || '') + ' ' + (t.description || '')).toLowerCase() };
+        });
+        list.replaceChildren(...boxes.map((b) => b.row));
+        readOnly.hidden = !tools.some((t) => t.read_only);
+        sync();
+        filter(query);
+      }).catch((e) => {
+        list.replaceChildren(h('p', { class: 'tool-note muted' }, e.message + ' You can still share all of its tools.'));
+      });
+    }
+    sync();
+    return {
+      el, filter,
+      value: () => {
+        if (all.checked) return [{ connection_id: c.id, tool: '' }];
+        const names = loaded ? boxes.filter((b) => b.box.checked).map((b) => b.tool.name) : keep;
+        return names.map((tool) => ({ connection_id: c.id, tool }));
+      },
+    };
   }
 
   function outcome(state) {
@@ -622,10 +918,11 @@
 
   function pageConnections() {
     const d = S.d, conns = d.access.connections;
-    const add = d.auditor ? null : btn('Add connection', { ic: 'plus', onclick: connectionDialog });
-    const head = pageHead('Connections', 'Remote MCP servers your gateways can reach. A credential is sealed when you save it and is never shown again.', add ? [add] : []);
+    const canAdd = d.manager || (advanced() && !d.auditor);
+    const add = canAdd ? btn('Add server', { ic: 'plus', onclick: connectionDialog }) : null;
+    const head = pageHead('MCP servers', 'Servers in this workspace’s gateway. Owners and admins use them at once; you share their tools from People. A credential is sealed when you save it and is never shown again.', add ? [add] : []);
     if (!conns.length) {
-      return stack(head, card({ body: empty('plug', 'No connections yet', 'Add a remote MCP server by its HTTPS endpoint, for example https://mcp.deepwiki.com/mcp.', d.auditor ? null : btn('Add connection', { ic: 'plus', onclick: connectionDialog })) }));
+      return stack(head, card({ body: empty('plug', 'No servers yet', 'Add a remote MCP server by its HTTPS endpoint, for example https://mcp.deepwiki.com/mcp.', add ? btn('Add server', { ic: 'plus', onclick: connectionDialog }) : null) }));
     }
     const rows = conns.map((c) => [
       h('div', {}, h('span', { class: 'cell-main' }, c.name), h('span', { class: 'cell-sub mono' }, c.endpoint_url)),
@@ -634,24 +931,24 @@
       h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(d.memberName(c.owner_id))), d.memberName(c.owner_id)),
       canManageConn(c) ? btn(c.status === 'ready' ? 'Replace credential' : 'Set credential', { kind: c.status === 'ready' ? 'secondary' : '', size: 'sm', ic: 'lock', onclick: () => credentialDialog(c) }) : null,
     ]);
-    return stack(head, card({ body: dtable([{ label: 'Connection' }, { label: 'Scope' }, { label: 'Status' }, { label: 'Owner' }, { label: '', cls: 'act' }], rows, 'Connections') }));
+    return stack(head, card({ body: dtable([{ label: 'Server' }, { label: 'Scope' }, { label: 'Status' }, { label: 'Added by' }, { label: '', cls: 'act' }], rows, 'MCP servers') }));
   }
 
   function connectionDialog() {
     const d = S.d;
     const scopes = d.manager
-      ? [['workspace', 'Workspace: shared through gateways and rules'], ['personal', 'Personal: only you can use it']]
-      : [['personal', 'Personal: only you can use it']];
+      ? [['workspace', 'Workspace: in the workspace gateway, shared from People'], ['personal', 'Personal: only you, through a personal gateway']]
+      : [['personal', 'Personal: only you, through a personal gateway']];
     openDialog({
-      title: 'Add a connection', desc: 'A remote MCP server that speaks Streamable HTTP. You save its credential next.',
+      title: 'Add an MCP server', desc: 'A remote MCP server that speaks Streamable HTTP. You save its credential next.',
       body: h('div', { class: 'form-grid' },
         field('Name', input('name', { required: true, maxlength: '60', placeholder: 'e.g. deepwiki' })),
         field('HTTPS endpoint', input('endpoint_url', { type: 'url', required: true, placeholder: 'https://mcp.example.com/mcp', inputmode: 'url', spellcheck: 'false' }), { hint: 'The server’s MCP URL. It must be reachable over public HTTPS.' }),
-        field('Scope', select('scope', scopes, { value: d.manager ? 'workspace' : 'personal' }))),
-      submit: 'Add connection',
+        d.manager && !advanced() ? h('input', { type: 'hidden', name: 'scope', value: 'workspace' }) : field('Scope', select('scope', scopes, { value: d.manager ? 'workspace' : 'personal' }))),
+      submit: 'Add server',
       onSubmit: async (v) => {
         const c = await api('POST', d.base + '/connections', { name: v.name.trim(), endpoint_url: v.endpoint_url.trim(), scope: v.scope });
-        await refresh('Connection added.');
+        await refresh(v.scope === 'workspace' ? c.name + ' was added to the gateway.' : 'Server added.');
         const conn = S.d.conns[c.id];
         if (conn) setTimeout(() => credentialDialog(conn, true), 0);
       },
@@ -690,7 +987,7 @@
   function pageGateways() {
     const d = S.d, gws = d.access.gateways;
     const create = d.auditor ? null : btn('Create gateway', { ic: 'plus', onclick: gatewayDialog });
-    const head = pageHead('Gateways', 'A gateway is one MCP URL for a set of connections. Adding a connection gives nobody access: access rules do.', create ? [create] : []);
+    const head = pageHead('Gateways', 'A gateway is one MCP URL for a set of servers. Most workspaces need only the default one; extra gateways and personal gateways are for advanced setups.', create ? [create] : []);
     if (!gws.length) {
       return stack(head, card({ body: empty('gateway', 'No gateways yet', 'Create a gateway, add connections to it, then connect claude.ai, Claude Code or Cursor with its URL.', d.auditor ? null : btn('Create gateway', { ic: 'plus', onclick: gatewayDialog })) }));
     }
@@ -719,8 +1016,10 @@
     };
     return h('section', { class: 'card gw-card' },
       h('div', { class: 'card-head' },
-        h('div', {}, h('h2', {}, g.name, ' ', pill(g.kind === 'shared' ? 'Shared' : 'Personal', g.kind === 'shared' ? 'accent' : '')),
-          h('p', {}, g.kind === 'shared' ? 'Members reach it through access rules.' : 'Only its owner can use it.')),
+        h('div', {}, h('h2', {}, g.name, ' ', pill(g.kind === 'shared' ? 'Shared' : 'Personal', g.kind === 'shared' ? 'accent' : ''), d.gw && d.gw.id === g.id ? [' ', pill('Default', 'ok')] : null),
+          h('p', {}, g.kind === 'personal' ? 'Only its owner can use it.' : d.gw && d.gw.id === g.id
+            ? 'The workspace gateway. Owners and admins use every tool; others use what you share from People.'
+            : 'Owners and admins use every tool; others need access rules.')),
         h('div', { class: 'actions' }, d.auditor ? null : btn('Create token', { kind: 'secondary', size: 'sm', ic: 'key', onclick: () => tokenDialog(g) }))),
       cardBody(h('dl', { class: 'kv-rows' },
         kvRow('MCP URL', copyField(mcpURL(g), 'MCP URL')),
@@ -744,23 +1043,12 @@
       onSubmit: async (v, ui) => {
         const g = await api('POST', d.base + '/gateways', { name: v.name.trim(), kind: v.kind });
         await refresh(); // the dialog itself shows the result
-        const extra = [];
-        if (g.kind === 'shared' && S.d.manager && S.d.meId) {
-          extra.push(btn('Give myself access', {
-            kind: 'secondary', ic: 'shield',
-            onclick: (ev) => {
-              const b = ev.currentTarget;
-              act(() => api('POST', S.d.base + '/grants', { effect: 'allow', principal_id: S.d.meId, gateway_id: g.id }), 'You can now enter ' + g.name + '.', b).then(ui.close);
-            },
-          }));
-        }
         ui.show(h('div', { class: 'form-grid' },
           h('div', { class: 'alert ok' }, icon('ok'), h('p', {}, g.name + ' is ready. This is its MCP URL:')),
           copyField(location.origin + '/mcp/' + g.public_id, 'MCP URL'),
           h('p', { class: 'field-hint' }, g.kind === 'shared'
-            ? 'Nobody can use a shared gateway until an access rule lets them in, owners included. Next, add connections to it.'
-            : 'Next, add connections to it.'),
-          extra.length ? h('div', {}, extra) : null));
+            ? 'Owners and admins can use it at once; others need access rules. Next, add servers to it.'
+            : 'Next, add servers to it.')));
         return true;
       },
     });
@@ -789,44 +1077,17 @@
 
   function pageAccess(sub) {
     const d = S.d, rules = Array.isArray(d.access.grants);
-    const tabs = [['members', 'Members']];
+    const tabs = [];
     if (rules) tabs.push(['groups', 'Groups'], ['rules', 'Access rules']);
     tabs.push(['check', 'Check access']);
-    if (!tabs.some(([k]) => k === sub)) sub = rules ? 'rules' : 'members';
+    if (!tabs.some(([k]) => k === sub)) sub = rules ? 'rules' : 'check';
     const actions = [];
-    if (d.manager && sub === 'members') actions.push(btn('Invite member', { ic: 'plus', onclick: inviteDialog }));
     if (d.manager && sub === 'groups') actions.push(btn('New group', { ic: 'plus', onclick: groupDialog }));
     if (d.manager && sub === 'rules') actions.push(btn('Add rule', { ic: 'plus', onclick: () => ruleDialog() }));
     const nav = h('nav', { class: 'subtabs', 'aria-label': 'Access sections' },
       tabs.map(([k, label]) => h('a', { href: link('access', k), 'aria-current': k === sub ? 'page' : null }, label)));
-    const body = { members: tabMembers, groups: tabGroups, rules: tabRules, check: tabCheck }[sub]();
-    return stack(pageHead('Access', 'Who is in this workspace, and the rules that decide who can call what.', actions), nav, body);
-  }
-
-  function tabMembers() {
-    const d = S.d, p = d.ws.plan;
-    const rows = d.ws.members.map((m) => [
-      h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(m.name || m.email)),
-        h('span', {}, h('span', { class: 'cell-main' }, m.name || m.email || 'Member ' + m.id, m.id === d.meId ? muted(' (you)') : null),
-          m.email ? h('span', { class: 'cell-sub' }, m.email) : null)),
-      pill(cap(m.role), m.role === 'owner' ? 'accent' : ''),
-      m.kind === 'service' ? 'Service' : 'Person',
-    ]);
-    const parts = [card({ title: 'Members', desc: p.seats_used + ' of ' + p.seat_limit + ' seats used.', body: dtable([{ label: 'Member' }, { label: 'Role' }, { label: 'Kind' }], rows) })];
-    if (d.manager && d.ws.invites && d.ws.invites.length) {
-      parts.push(card({
-        title: 'Open invitations', desc: 'Links not used yet. Each works once.',
-        body: dtable([{ label: 'Role' }, { label: 'Expires' }], d.ws.invites.map((i) => [pill(cap(i.role)), fmtDateTime(i.expires_at)])),
-      }));
-    }
-    parts.push(card({
-      title: 'Roles', body: cardBody(h('dl', { class: 'kv-rows' },
-        kvRow('Owner', h('span', {}, 'Everything, including inviting admins.')),
-        kvRow('Admin', h('span', {}, 'Manages connections, gateways, members and rules.')),
-        kvRow('Member', h('span', {}, 'Uses the gateways rules let them into; can add personal connections and gateways.')),
-        kvRow('Auditor', h('span', {}, 'Sees the workspace and its usage; cannot call tools.')))),
-    }));
-    return stack(parts);
+    const body = { groups: tabGroups, rules: tabRules, check: tabCheck }[sub]();
+    return stack(pageHead('Access rules', 'Groups, allow and deny rules, and access checks. Owners and admins need no rules, and sharing from People writes them for you.', actions), nav, body);
   }
 
   function inviteDialog() {
@@ -891,13 +1152,13 @@
   function tabRules() {
     const d = S.d, grants = d.access.grants;
     const howto = h('div', { class: 'alert info' }, icon('info'), h('div', {},
-      h('p', {}, h('b', {}, 'How access works. '), 'A call through a shared gateway needs two allow rules:'),
+      h('p', {}, h('b', {}, 'How access works. '), 'Owners and admins need no rules. For anyone else, a call through a shared gateway needs two allow rules:'),
       h('ul', { class: 'legend-list' },
         h('li', {}, h('b', {}, 'Gateway access'), ': Who and Gateway set, Connection empty. Lets them into the gateway.'),
         h('li', {}, h('b', {}, 'Connection use'), ': Who and Connection set. Lets them call its tools; a Gateway or Tool only narrows it.')),
       h('p', {}, 'A connection’s owner needs only gateway access. A deny always wins.')));
     if (!grants.length) {
-      return stack(howto, card({ body: empty('shield', 'No access rules yet', 'Nobody can call tools through a shared gateway until a rule lets them in, owners included.', d.manager ? btn('Add rule', { ic: 'plus', onclick: () => ruleDialog() }) : null) }));
+      return stack(howto, card({ body: empty('shield', 'No access rules yet', 'Sharing from People adds the rules people need. Add your own here for groups, other gateways or deny rules.', d.manager ? btn('Add rule', { ic: 'plus', onclick: () => ruleDialog() }) : null) }));
     }
     const rows = grants.map((g) => [
       pill(g.effect === 'deny' ? 'Deny' : 'Allow', g.effect === 'deny' ? 'bad' : 'ok', true),
@@ -1005,6 +1266,7 @@
       auditor_cannot_invoke: 'Auditors can see the workspace but cannot call tools.',
       inactive_principal: 'This member was removed from the workspace.',
       plan_required: 'This workspace’s plan does not cover gateway calls right now.',
+      daily_limit_reached: cap(n.who) + ' reached the daily call limit. It resets at 00:00 UTC.' + (d.manager ? ' Change it under People.' : ''),
     })[reason] || '';
   }
 
@@ -1033,6 +1295,7 @@
       }));
     }
     if (reason === 'explicit_deny') out.push(linkBtn('Review access rules', link('access', 'rules')));
+    if (reason === 'daily_limit_reached') out.push(linkBtn('Open People', link('people')));
     return out;
   }
 
@@ -1119,17 +1382,18 @@
     return stack(
       pageHead('Clients', 'Tokens for Claude Code, Cursor and other clients, and the apps people allowed with OAuth, such as claude.ai.'),
       card({
-        title: 'Gateway tokens', desc: 'A token acts as the member who created it. Create one from a gateway.',
-        actions: [linkBtn('Go to gateways', link('gateways'), 'secondary')],
+        title: 'Gateway tokens', desc: 'A token acts as the person who created it, with their access.',
+        actions: [d.auditor || !d.gw ? null : btn('Create token', { kind: 'secondary', size: 'sm', ic: 'key', onclick: () => tokenDialog(d.gw) }),
+          advanced() ? linkBtn('Go to gateways', link('gateways'), 'secondary') : null].filter(Boolean),
         body: tokenRows.length
           ? dtable([{ label: 'Token' }, { label: 'Gateway' }, { label: 'Member' }, { label: 'Status' }, { label: 'Last used' }, { label: 'Expires' }, { label: '', cls: 'act' }], tokenRows, 'Gateway tokens')
-          : empty('key', 'No tokens yet', 'Create a token from a gateway to connect Claude Code, Cursor or another client that sends a header.'),
+          : empty('key', 'No tokens yet', 'Create a token to connect Claude Code, Cursor or another client that sends a header.'),
       }),
       card({
         title: 'Connected apps', desc: 'Apps such as claude.ai that someone allowed with OAuth. Revoking one ends its access at once.',
         body: appRows.length
           ? dtable([{ label: 'App' }, { label: 'Gateway' }, { label: 'Member' }, { label: 'Connected' }, { label: 'Last refresh' }, { label: '', cls: 'act' }], appRows, 'Connected apps')
-          : empty('apps', 'No connected apps', 'Add a gateway’s MCP URL as a custom connector in claude.ai; it shows up here after you click Allow.'),
+          : empty('apps', 'No connected apps', 'Add the gateway URL as a custom connector in claude.ai; it shows up here after you click Allow.'),
       }));
   }
 
@@ -1179,6 +1443,12 @@
 
   function pageSettings() {
     const d = S.d, p = d.ws.plan;
+    const advSwitch = h('input', { type: 'checkbox', checked: advanced() });
+    advSwitch.addEventListener('change', () => {
+      setAdvanced(advSwitch.checked);
+      render(false);
+      toast(advSwitch.checked ? 'Advanced controls are on.' : 'Advanced controls are off.');
+    });
     return stack(
       pageHead('Settings', 'This workspace and its plan.'),
       card({
@@ -1196,7 +1466,101 @@
           kvRow('Seats', h('div', {}, h('span', {}, p.seats_used + ' of ' + p.seat_limit + ' used'), meter(p.seats_used, p.seat_limit))),
           kvRow('After the trial', h('span', {}, money(p.monthly_price_cents) + ' a month for your current members')))),
         foot: h('span', {}, 'Free for 30 days for up to 10 members. After that, US$5 a month for every 10 members.'),
+      }),
+      card({
+        title: 'Advanced controls', desc: 'Extra gateways, groups, allow and deny rules, and access checks. Most workspaces never need them.',
+        body: cardBody(h('label', { class: 'tool-all' }, advSwitch, 'Show gateways and access rules in the sidebar')),
+      }),
+      d.ws.role === 'owner' ? null : card({
+        title: 'Leave this workspace', desc: 'Your access, tokens and connected apps for it end at once.',
+        actions: [btn('Leave workspace', { kind: 'danger-ghost', size: 'sm', onclick: () => leaveDialog(d.id, d.ws.name) })],
       }));
+  }
+
+  /* ---------- Shared with me (ADR-0007) ---------- */
+
+  // renderShared is the account-level page for gateways other people shared
+  // with you: invitations to accept or decline, and memberships to leave.
+  async function renderShared() {
+    renderSidebarLite('shared');
+    document.title = 'Shared with me · ' + SITE;
+    showLoading();
+    const [inv, sh] = await Promise.all([api('GET', '/invites'), api('GET', '/shared')]);
+    S.invites = inv.invites || [];
+    renderSidebarLite('shared');
+    const acct = S.me.account, shared = sh.shared || [];
+    const parts = [pageHead('Shared with me', 'Gateways other people shared with you' + (acct.email ? ' at ' + acct.email : '') + '. You can leave any of them at any time.')];
+    if (!acct.email) {
+      parts.push(h('div', { class: 'alert warn' }, icon('alert'), h('p', {}, 'Your sign-in didn’t share a verified email address, so invitations can’t find you. Sign in with Google, or with a GitHub account whose primary email is verified.')));
+    }
+    parts.push(S.invites.map(inviteCard), shared.map(sharedCard));
+    if (!S.invites.length && !shared.length) {
+      parts.push(card({ body: empty('inbox', 'Nothing shared with you yet', 'When someone shares their gateway with you, the invitation shows up here for 24 hours.') }));
+    }
+    main().replaceChildren(h('div', { class: 'app-inner' }, stack(parts)));
+  }
+
+  function sharedChips(tools) {
+    return (tools || []).map((t) => h('span', { class: 'chip', title: t.expires_at ? 'Until ' + fmtDateTime(t.expires_at) : null },
+      t.tool ? h('code', {}, t.tool) : 'All tools', ' · ' + t.connection));
+  }
+
+  async function sharedAct(fn, msg, button) {
+    try {
+      await busy(button, fn);
+      S.me = await api('GET', '/me');
+      await renderShared();
+      toast(msg);
+    } catch (e) {
+      toast(e.message, 'bad');
+    }
+  }
+
+  function inviteCard(i) {
+    const tools = sharedChips(i.tools);
+    return card({
+      title: i.from + ' shared ' + i.workspace + ' with you',
+      desc: (i.from_email ? 'From ' + i.from_email + '. ' : '') + 'Accept within ' + hoursLeft(i.expires_at) + '.',
+      actions: [
+        btn('Decline', { kind: 'secondary', size: 'sm', onclick: (ev) => sharedAct(() => api('POST', '/invites/' + i.id + '/decline'), 'Invitation declined.', ev.currentTarget) }),
+        btn('Accept', { size: 'sm', ic: 'check', onclick: (ev) => sharedAct(() => api('POST', '/invites/' + i.id + '/accept'), 'You joined ' + i.workspace + '. Connect with its gateway URL below.', ev.currentTarget) }),
+      ],
+      body: cardBody(h('dl', { class: 'kv-rows' },
+        kvRow('You can call', h('div', { class: 'chip-row' }, tools.length ? tools : muted('Nothing yet'))),
+        kvRow('Daily limit', h('span', {}, i.daily_limit ? fmtNum(i.daily_limit) + ' calls a day' : 'No limit')),
+        kvRow('Access ends', h('span', {}, i.access_expires_at ? fmtDate(i.access_expires_at) : 'Never')))),
+    });
+  }
+
+  function sharedCard(s) {
+    const tools = s.every_tool ? [pill('Every tool', 'accent')] : sharedChips(s.tools);
+    const role = { admin: 'an admin', auditor: 'an auditor' }[s.role] || 'a member';
+    const until = (s.tools || []).map((t) => t.expires_at).filter(Boolean).sort()[0];
+    return card({
+      title: s.workspace, desc: (s.owner ? 'Shared by ' + s.owner + '. ' : '') + 'You are ' + role + '.',
+      actions: [linkBtn('Open', '#' + encodeURIComponent(s.workspace_id), 'secondary'),
+        btn('Leave', { kind: 'danger-ghost', size: 'sm', aria: 'Leave ' + s.workspace, onclick: () => leaveDialog(s.workspace_id, s.workspace) })],
+      body: cardBody(h('dl', { class: 'kv-rows' },
+        s.gateway_url ? kvRow('Gateway URL', copyField(s.gateway_url, 'gateway URL')) : null,
+        kvRow('You can call', h('div', { class: 'chip-row' }, tools.length ? tools : muted('Nothing right now'))),
+        kvRow('Calls today', h('span', {}, fmtNum(s.calls_today) + (s.daily_limit ? ' of ' + fmtNum(s.daily_limit) + ' (resets at 00:00 UTC)' : ' · no daily limit'))),
+        until ? kvRow('Access ends', h('span', {}, fmtDate(until))) : null,
+        kvRow('Connect', h('p', { class: 'field-hint' }, 'claude.ai: Settings → Connectors → Add custom connector, paste the URL, then Allow. Claude Code and others: open the workspace and create a token.')))),
+    });
+  }
+
+  function leaveDialog(wsId, name) {
+    openDialog({
+      title: 'Leave ' + name + '?', submit: 'Leave', danger: true,
+      body: h('p', { class: 'confirm-text' }, 'You lose access at once: your tokens and connected apps for it stop working. To come back, someone has to share it with you again.'),
+      onSubmit: async () => {
+        await api('POST', '/workspaces/' + encodeURIComponent(wsId) + '/leave');
+        S.me = await api('GET', '/me');
+        if (S.id === wsId) { S.id = ''; S.d = null; }
+        if (parseHash().ws === 'shared') await renderShared(); else location.hash = 'shared';
+        toast('You left ' + name + '.');
+      },
+    });
   }
 
   /* ---------- Invitations ---------- */
@@ -1233,7 +1597,7 @@
     try {
       const r = await api('POST', '/invites/accept', { token });
       try { sessionStorage.removeItem('mcpkg-invite'); } catch (e) { /* ignore */ }
-      location.href = '/console#' + encodeURIComponent(r.workspace);
+      location.href = '/console#shared';
     } catch (e) {
       view('Couldn’t join the workspace', null, h('div', { class: 'alert bad', role: 'alert' }, icon('alert'), h('p', {}, e.message)),
         h('a', { class: 'btn secondary lg block', href: '/console' }, 'Go to your dashboard'));
