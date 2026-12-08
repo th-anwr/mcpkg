@@ -1,0 +1,177 @@
+// Package broker is the credential decryption boundary (ADR-0010). The
+// gateway asks it to authorize upstream requests; plaintext credentials never
+// cross the package boundary. Envelope v2 credentials unwrap through the
+// configured KeyService (managed KMS, or the labelled dev SoftwareKeys);
+// legacy v1 rows open through the exact old ServerKey path. A v2 unwrap
+// failure is an error — there is no downgrade fallback.
+package broker
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/mcpkg/mcpkg/internal/custody"
+)
+
+// Connection is the credential row snapshot the caller already has. OAuth
+// connections stay on the upstream path for now.
+type Connection struct {
+	ID              int64
+	Kind            string // bearer | header | none
+	HeaderName      string
+	CredVersion     int64
+	KeyID           string
+	Nonce           []byte
+	Ciphertext      []byte
+	EnvelopeVersion string
+	WrappedDEK      []byte
+	WrapKeyRef      string
+	WrapVersion     int
+	KeyVersion      int
+	Revision        int
+}
+
+// Broker owns credential decryption and upstream request authorization.
+type Broker struct {
+	DB     *sql.DB
+	Keys   custody.KeyService // nil until managed KMS or the dev key is configured
+	Legacy *custody.ServerKey // v1 decoder only
+	Log    *slog.Logger
+	Now    func() time.Time
+}
+
+// New returns a Broker. keys may be nil: envelope v2 then fails closed.
+func New(db *sql.DB, keys custody.KeyService, legacy *custody.ServerKey, log *slog.Logger) *Broker {
+	return &Broker{DB: db, Keys: keys, Legacy: legacy, Log: log, Now: time.Now}
+}
+
+// ErrNoKey means no key material is configured for this connection's format.
+var ErrNoKey = errors.New("broker: no key configured for this credential")
+
+// Transport returns a round tripper that authorizes requests to host with the
+// connection's credential. The secret never leaves this package.
+func (b *Broker) Transport(ctx context.Context, workspaceID int64, conn Connection, base http.RoundTripper, host string, refused *atomic.Bool) (http.RoundTripper, error) {
+	header, value := "", ""
+	switch conn.Kind {
+	case "none":
+	case "bearer", "header":
+		plain, err := b.open(ctx, workspaceID, conn)
+		if err != nil {
+			return nil, err
+		}
+		if conn.Kind == "bearer" {
+			header, value = "Authorization", "Bearer "+string(plain)
+		} else {
+			header, value = conn.HeaderName, string(plain)
+		}
+	default:
+		return nil, fmt.Errorf("broker: kind %q is not handled by the broker", conn.Kind)
+	}
+	return credentialTransport{base: base, host: host, header: header, value: value, refused: refused}, nil
+}
+
+func (b *Broker) open(ctx context.Context, workspaceID int64, conn Connection) ([]byte, error) {
+	switch conn.EnvelopeVersion {
+	case "", "v1":
+		if b.Legacy == nil {
+			return nil, ErrNoKey
+		}
+		return b.Legacy.Open(custody.Sealed{KeyID: conn.KeyID, Nonce: conn.Nonce, Ciphertext: conn.Ciphertext},
+			custody.Binding{WorkspaceID: workspaceID, ConnectionID: conn.ID, Version: conn.CredVersion, Kind: conn.Kind, HeaderName: conn.HeaderName})
+	case "v2":
+		return custody.OpenV2(ctx, b.Keys, custody.EnvelopeV2{
+			Nonce: conn.Nonce, Ciphertext: conn.Ciphertext, WrappedDEK: conn.WrappedDEK,
+			WrapKeyRef: conn.WrapKeyRef, WrapVersion: conn.WrapVersion, KeyVersion: conn.KeyVersion, Revision: conn.Revision,
+		}, custody.BindingV2{
+			WorkspaceID: workspaceID, ConnectionID: conn.ID, Version: conn.CredVersion,
+			Kind: conn.Kind, HeaderName: conn.HeaderName, Subject: "owner",
+			CustodyMode: "managed", KeyVersion: conn.KeyVersion, Revision: conn.Revision,
+		})
+	default:
+		return nil, fmt.Errorf("broker: unknown envelope version %q", conn.EnvelopeVersion)
+	}
+}
+
+// Executor is *sql.Tx or *sql.DB.
+type Executor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// SealCredential stores one credential: envelope v2 when a KeyService is
+// configured, the legacy v1 format otherwise. It returns the new version.
+func (b *Broker) SealCredential(ctx context.Context, q Executor, workspaceID, connectionID int64, kind, headerName, value string, updatedBy int64) (int64, error) {
+	var version int64
+	err := q.QueryRowContext(ctx, `SELECT version FROM connection_credentials WHERE workspace_id = $1 AND connection_id = $2 FOR UPDATE`,
+		workspaceID, connectionID).Scan(&version)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	version++
+	if b.Keys != nil {
+		env, err := custody.SealV2(ctx, b.Keys, []byte(value), custody.BindingV2{
+			WorkspaceID: workspaceID, ConnectionID: connectionID, Version: version,
+			Kind: kind, HeaderName: headerName, Subject: "owner", CustodyMode: "managed", KeyVersion: 1, Revision: 1,
+		})
+		if err != nil {
+			return 0, err
+		}
+		_, err = q.ExecContext(ctx, `INSERT INTO connection_credentials
+				(connection_id, workspace_id, kind, header_name, key_id, nonce, ciphertext, version, updated_by,
+				 envelope_version, wrapped_dek, wrap_key_ref, wrap_version, key_version, credential_revision)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'v2', $10, $11, $12, $13, 1)
+			ON CONFLICT (connection_id) DO UPDATE SET kind = EXCLUDED.kind, header_name = EXCLUDED.header_name,
+				key_id = EXCLUDED.key_id, nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext,
+				version = EXCLUDED.version, updated_by = EXCLUDED.updated_by, updated_at = now(),
+				envelope_version = 'v2', wrapped_dek = EXCLUDED.wrapped_dek, wrap_key_ref = EXCLUDED.wrap_key_ref,
+				wrap_version = EXCLUDED.wrap_version, key_version = EXCLUDED.key_version, credential_revision = EXCLUDED.credential_revision`,
+			connectionID, workspaceID, kind, headerName, env.WrapKeyRef, env.Nonce, env.Ciphertext, version, updatedBy,
+			env.WrappedDEK, env.WrapKeyRef, env.WrapVersion, env.KeyVersion)
+		return version, err
+	}
+	if b.Legacy == nil {
+		return 0, ErrNoKey
+	}
+	sealed, err := b.Legacy.Seal([]byte(value), custody.Binding{WorkspaceID: workspaceID, ConnectionID: connectionID,
+		Version: version, Kind: kind, HeaderName: headerName})
+	if err != nil {
+		return 0, err
+	}
+	_, err = q.ExecContext(ctx, `INSERT INTO connection_credentials
+			(connection_id, workspace_id, kind, header_name, key_id, nonce, ciphertext, version, updated_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (connection_id) DO UPDATE SET kind = EXCLUDED.kind, header_name = EXCLUDED.header_name,
+			key_id = EXCLUDED.key_id, nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext,
+			version = EXCLUDED.version, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+		connectionID, workspaceID, kind, headerName, sealed.KeyID, sealed.Nonce, sealed.Ciphertext, version, updatedBy)
+	return version, err
+}
+
+// credentialTransport applies the header only to requests for the connection's
+// own host and notes 401 refusals (mirrors the gateway's old transport).
+type credentialTransport struct {
+	base          http.RoundTripper
+	host          string
+	header, value string
+	refused       *atomic.Bool
+}
+
+func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ours := strings.EqualFold(r.URL.Host, t.host)
+	if t.header != "" && ours {
+		r = r.Clone(r.Context())
+		r.Header.Set(t.header, t.value)
+	}
+	resp, err := t.base.RoundTrip(r)
+	if err == nil && ours && resp.StatusCode == http.StatusUnauthorized && t.refused != nil {
+		t.refused.Store(true)
+	}
+	return resp, err
+}
