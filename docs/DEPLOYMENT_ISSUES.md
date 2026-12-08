@@ -63,6 +63,7 @@ ok
 | N18 | Low | `python3` is the Microsoft Store alias on Windows | Fixed in `8aba0db` |
 | N19 | Low | Parallel pushes race on `~/.ssh/known_hosts` | Fixed in `8aba0db` |
 | N40 | High | After the v0.1.13 restart the home page and `/api/stats` answered 500: the per-source count in the catalog snapshot read about 2 GB of TOAST and took 44 s on a cold cache, past the snapshot's 30 s timeout | Fixed in `v0.1.14`: counted in the background at most hourly; snapshots use the plain counts (0.3 s) |
+| N43 | High | The core's disk filled: 14 kept backups, old images and Caddy's unlimited log. Postgres could not write from 2026-12-06 17:00 UTC; `/healthz` answered 503 until space was freed | Space freed 2026-12-08 11:37 UTC; fix on branch `fix/n43-disk-full` |
 
 ## Open issues
 
@@ -939,3 +940,34 @@ Three gaps let it happen:
 - A smoke check still running 20 s after its deadline has its containers removed, which ends the docker CLI under it. The job then fails instead of recording a result.
 - `Process.Close` gives up 30 s after stopping a server, and the docker stop and cleanup calls time out after 2 minutes.
 - The reaper marks a job dead when its lease expires on its last attempt. The scheduler's stale re-check enqueues the tool again later.
+
+### N43 (High): the core's disk filled and stopped the database (2026-12-06 to 12-08)
+
+From about 17:00 UTC on 2026-12-06 the core's 29 GB disk was full. Postgres failed with `could not extend file "base/16384/16526": No space left on device`, and later stayed in crash recovery. When this was found on 2026-12-08, `/healthz` answered 503 `db down` and `/search` 500, while the home and sign-in pages still answered 200. The 03:15 UTC backups on 12-07 and 12-08 were empty files.
+
+What filled the disk:
+
+| What | Size | Cause |
+|---|---|---|
+| `/opt/mcpkg/backups` | 12 GB | `scripts/backup.sh` keeps the newest 14 dumps on the same disk. The dump grew from 0.75 GB on 12-01 to 1.33 GB on 12-03. |
+| Old `ghcr.io/th-anwr/mcpkg` images | 4.3 GB | 16 old versions; no deploy step removes them |
+| Caddy's container log | 2.3 GB | The `caddy` service doesn't merge `*app`, so it has none of the `max-size: 20m` log limits |
+| Database volume | 4.6 GB | `tools` 2.9 GB, `check_runs` 1.1 GB |
+
+**Recovery, with the owner's OK (2026-12-08, 11:30–11:40 UTC).**
+
+- Deleted 13 backup files: the 11 dumps from 2026-11-11 to 12-03 and the 2 empty ones. Kept 12-04, 12-05 and 12-06; each decompresses to the end of the dump.
+- Removed the 16 old images and a dangling `postgres` image. `v0.1.18` stays for a rollback.
+- Emptied Caddy's log.
+
+The disk went from 100% to 51% used (14 GB free). Postgres finished crash recovery by itself at 11:37:13 UTC, so nothing was restarted. `/healthz` and `/search` answer 200, and web and db report healthy.
+
+**Fix (branch `fix/n43-disk-full`).**
+
+- `scripts/backup.sh` keeps 3 dumps (`BACKUP_KEEP`), skips the dump when the disk can't hold twice the last one, and never keeps a partial or empty dump. Tested with a stub `docker`: a failed dump leaves no file, a low disk skips with exit 1, and a good run keeps the newest 3 and deletes empty files.
+- `db`, `egress-proxy` and `caddy` get the same log limits as the other services (3 files of 20 MB). `docker compose config` on the core shows the limits on all 8 services.
+- Each deploy removes older release images. It keeps the running tag and the newest older one, and leaves local builds such as `mcpkg-runner:latest` alone.
+
+The deploy recreates `db` and `caddy` for the new log settings, a few seconds of downtime.
+
+Still open: copy each dump off AWS (the 2026-11-11 suspension notes already ask for it), find what grew `tools` (2.9 GB) between 12-01 and 12-03, and alert when the disk passes 80%.

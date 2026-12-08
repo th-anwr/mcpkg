@@ -112,6 +112,18 @@ else
   $COMPOSE --profile heavy up -d --no-deps worker-heavy egress-proxy
 fi
 
+# Old release images are never used again but stay on disk; on the core they
+# took 4 GB of a full disk (N43). Keep the running tags plus the newest older
+# tag of each registry repository (for a quick rollback) and remove the rest.
+# Local builds such as mcpkg-runner:latest are left alone.
+step "removing old images"
+KEEP_IMAGES="$(for v in MCPKG_IMAGE MCPKG_PROXY_IMAGE SANDBOX_IMAGE; do envget "$v"; done | grep -E '^[^:]+/.+:[^/]+$' || true)"
+for repo in $(printf '%s\n' "$KEEP_IMAGES" | sed 's/:[^:]*$//' | sort -u); do
+  OLD="$(docker images "$repo" --format '{{.Repository}}:{{.Tag}}' | grep -v ':<none>$' | grep -vxF "$KEEP_IMAGES" | tail -n +2 || true)"
+  for old in $OLD; do docker rmi "$old" >/dev/null 2>&1 && echo "  removed $old" || true; done
+done
+docker image prune -f >/dev/null 2>&1 || true
+
 # Spot workers: on the 2-minute interruption notice, stop the worker cleanly.
 # (Unfinished jobs also return to the queue automatically when their lease expires.)
 if [ "$ROLE" = "worker" ]; then

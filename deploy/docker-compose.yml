@@ -24,7 +24,9 @@ x-app: &app
   environment: &env
     LOG_DIR: "-"
   restart: unless-stopped
-  logging:
+  # Every service uses these limits (*logs). Without them Caddy's access log
+  # filled the core's disk (N43).
+  logging: &logs
     driver: json-file
     options: { max-size: "20m", max-file: "3" }
 
@@ -46,6 +48,7 @@ services:
       interval: 5s
       retries: 20
     restart: unless-stopped
+    logging: *logs
 
   migrate:
     <<: *app
@@ -107,6 +110,7 @@ services:
       egress:
         aliases: [egress-proxy]
     restart: unless-stopped
+    logging: *logs
 
   caddy:
     image: caddy:2.8-alpine
@@ -118,6 +122,7 @@ services:
       - caddy_data:/data
     depends_on: [web]
     restart: unless-stopped
+    logging: *logs
 
 networks:
   default: {}
