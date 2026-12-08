@@ -75,6 +75,7 @@ func TestAuditCommitsWithTheChange(t *testing.T) {
 	w.setCredential(w.alice, okConn, "audit-secret")
 	okGW := w.gateway(w.alice, "Good", "shared", okConn)
 	w.grant(fmt.Sprintf(`{"principal_id":%d,"gateway_id":%d}`, w.bobID, okGW))
+	w.grant(fmt.Sprintf(`{"principal_id":%d,"connection_id":%d}`, w.bobID, okConn))
 	token, endpoint := w.token(w.bob, okGW)
 	s := w.session(endpoint, token)
 	if text, failed := callTool(w.ctx, s, fmt.Sprintf("c%d__echo", okConn), map[string]any{"text": "hi"}); failed || text != "echo: hi" {
