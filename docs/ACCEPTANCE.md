@@ -1,0 +1,82 @@
+# Acceptance tests for the rev 1.5 handoff
+
+These tests turn the launch gates of the rev 1.5 implementation handoff (sections 13 and 14) and the production architecture document into checks that run in CI. There are two kinds:
+
+- **Baseline tests** pin contracts the code already meets. They have no build tag and run in the `go` CI job, which the deploy gate (`deploy/aws/lib.sh`) requires, so a change that breaks one can't ship.
+- **Milestone gates** (`TestM1_…` to `TestM4_…`, build tag `acceptance`, file `internal/e2e/acceptance_test.go`) define work that isn't built yet. While a feature is missing, its gate fails with a message that starts `NOT BUILT (Mx, …)`. They run in the `acceptance` CI job, which may fail without failing the run, and the deploy gate doesn't read it.
+
+A milestone is accepted when all of its gates pass in CI, along with the evidence that handoff section 14 asks for.
+
+## Run them
+
+In CI, push a branch and run:
+
+```
+gh workflow run ci.yml --ref <branch>
+```
+
+The run's summary page shows a baseline table and a gate table, and lists what is missing.
+
+Locally, you need a Postgres 16 that you can throw away. **`testDB` drops and recreates schema `public`, so never point it at real data.**
+
+```
+export TEST_DATABASE_URL='postgres://mcpkg:mcpkg@localhost:5432/mcpkg_test?sslmode=disable'
+go test -tags acceptance ./internal/e2e ./internal/egress -v -count=1 -run '^(TestM[0-9]_.*|TestSecretCanaryNeverLeaves|TestPersonalConnectionStaysWithItsOwner|TestRemovedMemberLosesGatewayAccess|TestEveryPageSendsSecurityHeaders|TestClientRefusesRedirectToPrivate)$'
+```
+
+`TestM1_RuntimeRoleIsRestricted` sets a password on the `mcpkg_app` role and logs in as it, so the database must accept password logins from the test.
+
+## Rules for the implementing agent
+
+- Don't weaken a gate to make it pass. Table, column, route, role and error names come from the handoff. If an ADR picks another name, change the test in the same pull request and cite the ADR.
+- Once a gate passes on `main`, remove its build tag by moving it into a baseline file. From then on the `go` job and the deploy gate guard it.
+- Before building later work, add its gate as soon as its ADR fixes the interface (see "Not covered yet").
+- Use canaries, never real secrets. A test must not print a secret, even when it fails.
+
+## Baseline tests
+
+| Test | Contract | Handoff 14 group |
+|---|---|---|
+| `TestSecretCanaryNeverLeaves` | A provider secret, whether accepted or refused by the provider, never appears in API replies, logs or any table in readable form. Only the provider receives it. | Credential custody |
+| `TestPersonalConnectionStaysWithItsOwner` | A personal connection works only for its owner, through the owner's personal gateway, even when it is forced into other gateways and granted to another member with SQL. | Per-member custody (same workspace) |
+| `TestRemovedMemberLosesGatewayAccess` | Removing a member stops their open MCP session and their token at once, and the provider gets no more calls for them. | Authorization (revoke while cached) |
+| `TestEveryPageSendsSecurityHeaders` | Every route, including sign-in, console, OAuth, MCP, JSON and 404 pages, sends CSP with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `nosniff` and a referrer policy. | Edge |
+| `TestClientRefusesRedirectToPrivate` (`internal/egress`) | The egress client doesn't follow redirects to cloud metadata or private IPv4 and IPv6 addresses. | Network |
+
+## Milestone gates
+
+Status is against `main` at `0b09a7d` (release v0.1.20).
+
+| Gate | Contract | Handoff | Status |
+|---|---|---|---|
+| `TestM1_RuntimeRoleIsRestricted` | The app logs in as `mcpkg_app`. That role is not a superuser and has no BYPASSRLS, CREATEROLE or CREATEDB. It owns nothing, can't create objects in `public`, and is a member of `mcpkg_tenant`. With no workspace scope it sees no tenant rows, even after `RESET ROLE`. It can't change the schema or switch to the owner role. | 5.1, runtime roles | Not built: the app logs in as `mcpkg`, a superuser |
+| `TestM1_AccessTokensLastFifteenMinutes` | MCP access tokens last at most 900 seconds. | 5.2, S5 | Not built: they last 3600 seconds |
+| `TestM1_RateLimitsOnPublicEndpoints` | One address gets HTTP 429 within 300 requests to `/api/search` and within 120 to `/auth/github/start`. | 6, S4 | Not built |
+| `TestM1_CaddyKeepsOAuthCodesOutOfLogs` | The Caddy config keeps callback query strings and `Location` headers (which carry codes and states) out of the access log. | 3, credential ingress | Not built (N44) |
+| `TestM2_CatalogueConnector` | `/mcp/catalogue` answers 401 with its resource metadata. A person with no workspace can authorize it. It lists `catalogue_search`, `catalogue_server` and `catalogue_install`, and search works. | 7, F3 | Not built |
+| `TestM3_OwnerGatewaySchema` | `owner_gateways` is unique on `owner_account_id`, and `gateway_workspaces` on `(owner_gateway_id, workspace_id)`. `owner_gateway_connections` exists. The legacy `gateways` table gets no unique owner constraint. | 5.3 | Not built |
+| `TestM3_OwnerGatewayEndpoint` | Two racing `POST /api/v1/me/owner-gateway` calls give one gateway. `/mcp/owner/{public_id}` is its own OAuth resource. A legacy gateway token is refused there. | 5.3, 7 | Not built |
+| `TestM4_CredentialModeSchema` | `connections.credential_mode` defaults to `shared` and is checked to `shared` or `per_member`. `member_credentials` is keyed on `(connection_id, principal_id)`, has row-level security with a policy, and has composite foreign keys to connections and principals. | 5.2 | Not built |
+| `TestM4_MissingMemberCredentialNeverFallsBack` | In `per_member` mode, a member without a credential gets `member_connect_required`, and the provider is never called with the shared credential. | 2, 5.2 | Not built |
+
+## Existing tests for other handoff 14 cases
+
+| Group | Tests |
+|---|---|
+| Identity and OAuth | `TestMCPOAuthFlow` (PKCE exchange, refresh rotation and reuse detection, connected-app revoke), `mcpauth` `TestPKCE` and `TestValidRedirect`, `authn` `TestCallbackRefusals` and `TestGooglePKCEAndUnverifiedEmail`, `TestUpstreamOAuth`, `upstream` `TestDiscoverRefuses` (foreign resource metadata) |
+| Isolation | `TestTenantRowLevelSecurity`, `TestGatewaySchemaKeepsWorkspacesApart` |
+| Authorization | `TestConsoleWorkspacesAndInvites`, `TestConsoleGatewaysAndGrants`, `TestGatewayEndToEnd` (revoked grant stops calls; unknown token, another gateway's token, lapsed plan), `policy` `TestEnterGateway` and `TestDecide` |
+| Credential custody | `custody` `TestSealOpen` (a sealed secret opens only for its own workspace, connection, version and header) |
+| Network | `egress` `TestBlocked` and `TestClientRefusesLoopback` |
+| Durable execution (scan jobs) | `TestQueueSemantics`, `TestQueuePriority`, `TestReapExpiredGivesUpAfterLastAttempt`, `TestCleanupAgesOutDeadJobs` |
+
+## Not covered yet
+
+Add these gates when an ADR fixes each interface:
+
+- **M1:** durable audit and outbox; KMS envelope migration and rewrap; a broker that the web role can't bypass to decrypt; tool-drift gating for shared writes; external alerts; a tested backup restore.
+- **M2:** SES invites; Stripe webhooks (signature over raw bytes, dedupe, unordered events).
+- **M3:** five workspaces and several clients share one URL; per-client consent; a caller invited only to workspace 2 can't list or use the others.
+- **M4:** member OAuth and refresh; owner-unlocked custody; Alice can't unlock Bob's vault; locks after expiry and restart.
+- **M5 and M6:** Code Mode limits; load, failover and restore targets.
+- **Outside CI:** sign-in and calls from real clients (Claude, ChatGPT, Cursor, VS Code). Record the client versions and results by hand.

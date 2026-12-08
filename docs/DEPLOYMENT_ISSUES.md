@@ -971,3 +971,14 @@ The disk went from 100% to 51% used (14 GB free). Postgres finished crash recove
 The deploy recreates `db` and `caddy` for the new log settings, a few seconds of downtime.
 
 Still open: copy each dump off AWS (the 2026-11-11 suspension notes already ask for it), find what grew `tools` (2.9 GB) between 12-01 and 12-03, and alert when the disk passes 80%.
+
+### N44 (Low): Caddy's access log keeps OAuth codes and states (found 2026-12-09)
+
+`deploy/Caddyfile` writes an access log (`log { output stdout; format console }`) with no filter. Caddy's access log records each request URI and the response headers. So it keeps:
+
+- codes and states from the sign-in callbacks (`/auth/{provider}/callback`) and the provider callback (`/oauth/upstream/callback`);
+- mcpkg's own authorization codes, which `/oauth/authorize` sends in its `Location` header.
+
+The log stays on the core as Docker's log (3 files of 20 MB, N43).
+
+The risk is low. Codes are single-use, expire in 10 minutes, and need the PKCE verifier or a client secret to redeem. But reading the log during that window is enough to race the client, and handoff rev 1.5 section 3 requires these values to stay out of logs. Not patched (reviewer role). The fix belongs to M1: filter `request>uri` and `resp_headers>Location`, or skip those paths. `TestM1_CaddyKeepsOAuthCodesOutOfLogs` (`docs/ACCEPTANCE.md`) fails until it is fixed. Afterwards, check on staging that the log has no `code=`.

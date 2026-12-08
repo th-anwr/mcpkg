@@ -183,7 +183,9 @@ jobs:
 
   # Milestone gates from the rev 1.5 handoff (docs/ACCEPTANCE.md). They fail
   # until each milestone is built, so this job may fail without failing the
-  # run, and the deploy gate (deploy/aws/lib.sh) doesn't read it.
+  # run, and the deploy gate (deploy/aws/lib.sh) doesn't read it. It also runs
+  # the baseline tests, which the go job already requires, so the summary
+  # shows both.
   acceptance:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -205,17 +207,24 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: milestone gates
+      - name: baseline and milestone gates
         run: |
           set -o pipefail
-          go test -tags acceptance ./internal/e2e -run '^TestM[0-9]_' -v -count=1 | tee acceptance.log
+          go test -tags acceptance ./internal/e2e ./internal/egress -run "^(TestM[0-9]_.*|$BASELINE)\$" -v -count=1 | tee acceptance.log
         env:
           TEST_DATABASE_URL: postgres://mcpkg:mcpkg@localhost:5432/mcpkg_test?sslmode=disable
+          BASELINE: TestSecretCanaryNeverLeaves|TestPersonalConnectionStaysWithItsOwner|TestRemovedMemberLosesGatewayAccess|TestEveryPageSendsSecurityHeaders|TestClientRefusesRedirectToPrivate
       - name: summary
         if: always()
         run: |
           {
-            echo "### Milestone gates"
+            echo "### Baseline (must pass)"
+            echo
+            echo "| Test | Result |"
+            echo "|---|---|"
+            sed -nE '/TestM[0-9]_/d; s/^--- (PASS|FAIL|SKIP): (Test[A-Za-z0-9_]+).*/| \2 | \1 |/p' acceptance.log
+            echo
+            echo "### Milestone gates (fail until built)"
             echo
             echo "| Gate | Result |"
             echo "|---|---|"

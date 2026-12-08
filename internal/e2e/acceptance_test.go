@@ -187,20 +187,26 @@ func TestM1_RateLimitsOnPublicEndpoints(t *testing.T) {
 	}
 }
 
-// TestM1_CaddyKeepsCallbackQueriesOutOfLogs: OAuth callback query strings
-// (authorization codes and states) never reach Caddy's access log (handoff
-// 3, credential ingress).
-func TestM1_CaddyKeepsCallbackQueriesOutOfLogs(t *testing.T) {
+// TestM1_CaddyKeepsOAuthCodesOutOfLogs: OAuth codes and states never reach
+// Caddy's access log (handoff 3, credential ingress). That log records each
+// request URI, so callback query strings, and the response headers, so the
+// Location header that carries mcpkg's own authorization codes. This checks
+// the config only; on staging, also check that the log has no "code=".
+func TestM1_CaddyKeepsOAuthCodesOutOfLogs(t *testing.T) {
 	b, err := os.ReadFile("../../deploy/Caddyfile")
 	if err != nil {
 		t.Fatal(err)
 	}
 	caddy := string(b)
-	logged := regexp.MustCompile(`(?m)^\s*log\s`).MatchString(caddy)
-	skipped := strings.Contains(caddy, "log_skip") && strings.Contains(caddy, "/auth/") && strings.Contains(caddy, console.UpstreamCallbackPath)
-	filtered := strings.Contains(caddy, "request>uri")
-	if logged && !skipped && !filtered {
+	if !regexp.MustCompile(`(?m)^\s*log\s`).MatchString(caddy) {
+		return
+	}
+	skips := func(path string) bool { return strings.Contains(caddy, "log_skip") && strings.Contains(caddy, path) }
+	if !strings.Contains(caddy, "request>uri") && !(skips("/auth/") && skips(console.UpstreamCallbackPath)) {
 		t.Errorf("NOT BUILT (M1, handoff 3): Caddy logs full request URIs, so codes and states from /auth/{provider}/callback and %s reach the access log", console.UpstreamCallbackPath)
+	}
+	if !strings.Contains(caddy, "resp_headers>Location") && !skips("/oauth/authorize") {
+		t.Error("NOT BUILT (M1, handoff 3): Caddy logs response headers, so the authorization code in the Location header of /oauth/authorize reaches the access log")
 	}
 }
 
