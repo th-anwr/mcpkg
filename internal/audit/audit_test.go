@@ -68,7 +68,8 @@ func TestOutboxShape(t *testing.T) {
 }
 
 func TestEventID(t *testing.T) {
-	if EventID() == EventID() {
+	a, b := EventID(), EventID()
+	if a == b {
 		t.Fatal("event ids must be unique")
 	}
 }
