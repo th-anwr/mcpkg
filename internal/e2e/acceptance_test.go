@@ -198,14 +198,18 @@ func TestM1_CaddyKeepsOAuthCodesOutOfLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	caddy := string(b)
-	if !regexp.MustCompile(`(?m)^\s*log\s`).MatchString(caddy) {
-		return
-	}
 	skips := func(path string) bool { return strings.Contains(caddy, "log_skip") && strings.Contains(caddy, path) }
-	if !strings.Contains(caddy, "request>uri") && !(skips("/auth/") && skips(console.UpstreamCallbackPath)) {
+	// The default console encoder logs the full request URI (query included)
+	// and the response headers without naming either, so an unmodified
+	// `format console` must fail. The config needs an explicit field
+	// allowlist (or log_skip for the sensitive paths).
+	if !strings.Contains(caddy, "format filter") && !(skips("/auth/") && skips(console.UpstreamCallbackPath) && skips("/oauth/authorize")) {
+		t.Errorf("NOT BUILT (M1, handoff 3): Caddy uses the default encoder, which logs full request URIs and response headers; use an explicit filtered format or log_skip the OAuth paths")
+	}
+	if strings.Contains(caddy, "request>uri") && !(skips("/auth/") && skips(console.UpstreamCallbackPath)) {
 		t.Errorf("NOT BUILT (M1, handoff 3): Caddy logs full request URIs, so codes and states from /auth/{provider}/callback and %s reach the access log", console.UpstreamCallbackPath)
 	}
-	if !strings.Contains(caddy, "resp_headers>Location") && !skips("/oauth/authorize") {
+	if strings.Contains(caddy, "resp_headers>Location") && !skips("/oauth/authorize") {
 		t.Error("NOT BUILT (M1, handoff 3): Caddy logs response headers, so the authorization code in the Location header of /oauth/authorize reaches the access log")
 	}
 }
