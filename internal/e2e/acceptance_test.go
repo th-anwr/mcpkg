@@ -4,7 +4,9 @@ package e2e
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +14,7 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -23,6 +26,9 @@ import (
 
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/console"
+	"github.com/mcpkg/mcpkg/internal/custody"
+	"github.com/mcpkg/mcpkg/internal/egress"
+	"github.com/mcpkg/mcpkg/internal/gateway"
 )
 
 // Milestone acceptance gates (M1 to M4) from the rev 1.5 implementation
@@ -198,14 +204,18 @@ func TestM1_CaddyKeepsOAuthCodesOutOfLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	caddy := string(b)
-	if !regexp.MustCompile(`(?m)^\s*log\s`).MatchString(caddy) {
-		return
-	}
 	skips := func(path string) bool { return strings.Contains(caddy, "log_skip") && strings.Contains(caddy, path) }
-	if !strings.Contains(caddy, "request>uri") && !(skips("/auth/") && skips(console.UpstreamCallbackPath)) {
+	// The default console encoder logs the full request URI (query included)
+	// and the response headers without naming either, so an unmodified
+	// `format console` must fail. The config needs an explicit field
+	// allowlist (or log_skip for the sensitive paths).
+	if !strings.Contains(caddy, "format filter") && !(skips("/auth/") && skips(console.UpstreamCallbackPath) && skips("/oauth/authorize")) {
+		t.Errorf("NOT BUILT (M1, handoff 3): Caddy uses the default encoder, which logs full request URIs and response headers; use an explicit filtered format or log_skip the OAuth paths")
+	}
+	if strings.Contains(caddy, "request>uri") && !(skips("/auth/") && skips(console.UpstreamCallbackPath)) {
 		t.Errorf("NOT BUILT (M1, handoff 3): Caddy logs full request URIs, so codes and states from /auth/{provider}/callback and %s reach the access log", console.UpstreamCallbackPath)
 	}
-	if !strings.Contains(caddy, "resp_headers>Location") && !skips("/oauth/authorize") {
+	if strings.Contains(caddy, "resp_headers>Location") && !skips("/oauth/authorize") {
 		t.Error("NOT BUILT (M1, handoff 3): Caddy logs response headers, so the authorization code in the Location header of /oauth/authorize reaches the access log")
 	}
 }
@@ -415,6 +425,88 @@ func TestM4_MissingMemberCredentialNeverFallsBack(t *testing.T) {
 	}
 	if up.calls.Load() != before {
 		t.Error("the provider ran a call for bob with alice's shared credential")
+	}
+}
+
+// TestM1_AppRunsAsRuntimeRole: the whole app — authn, console and gateway —
+// running on a connection pool that logs in as mcpkg_app, works end to end.
+// This proves the restricted role supports pooled, scoped context (handoff
+// 5.1, ADR-0009), not just that the role's attributes look right.
+func TestM1_AppRunsAsRuntimeRole(t *testing.T) {
+	conn := testDB(t)
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, `ALTER ROLE `+runtimeRole+` LOGIN PASSWORD 'acceptance'`); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(runtimeRole, "acceptance")
+	rt, err := sql.Open("postgres", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	rt.SetMaxOpenConns(4)
+
+	// authn + console on the runtime pool.
+	store := authn.DBStore{DB: rt}
+	auth := authn.New([]*authn.Provider{authn.GitHub("id", "secret")}, store, "https://mcpkg.test", "key", nil)
+	api := console.New(rt, auth, "https://mcpkg.test", quietLog())
+	h := &consoleHarness{t: t, api: api, store: store}
+	alice := h.signIn("alice-runtime")
+
+	ws := h.call(alice, http.MethodPost, "/api/v1/workspaces", `{"name":"Acme"}`)
+	if ws.code != http.StatusCreated {
+		t.Fatalf("create workspace as %s: HTTP %d %v", runtimeRole, ws.code, ws.body)
+	}
+	base := "/api/v1/workspaces/" + ws.body["id"].(string)
+	me := h.call(alice, http.MethodGet, "/api/v1/me", "")
+	list, _ := me.body["workspaces"].([]any)
+	if me.code != http.StatusOK || len(list) != 1 {
+		t.Fatalf("me as %s: HTTP %d %v", runtimeRole, me.code, me.body)
+	}
+
+	// Connection: inserted directly, because the console API refuses loopback
+	// endpoints; everything else goes through the app under the runtime role.
+	var wsID int64
+	if err := conn.QueryRowContext(ctx, `SELECT id FROM workspaces WHERE public_id = $1`, ws.body["id"]).Scan(&wsID); err != nil {
+		t.Fatal(err)
+	}
+	up := newSecretUpstream(t, "runtime-secret")
+	connID := h.id("connection", h.call(alice, http.MethodPost, base+"/connections", `{"name":"echo","endpoint_url":"https://api.example.com/mcp"}`))
+	if _, err := conn.ExecContext(ctx, `UPDATE connections SET endpoint_url = $1 WHERE id = $2`, up.srv.URL, connID); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("credential", h.call(alice, http.MethodPut, fmt.Sprintf("%s/connections/%d/credential", base, connID),
+		`{"kind":"bearer","value":"runtime-secret"}`), http.StatusNoContent)
+	gw := h.id("gateway", h.call(alice, http.MethodPost, base+"/gateways", `{"name":"Team","kind":"shared"}`))
+	h.expect("select connection", h.call(alice, http.MethodPut, fmt.Sprintf("%s/gateways/%d/connections/%d", base, gw, connID), ""), http.StatusNoContent)
+	tok := h.call(alice, http.MethodPost, fmt.Sprintf("%s/gateways/%d/tokens", base, gw), `{"name":"t"}`)
+	token, _ := tok.body["token"].(string)
+	if tok.code != http.StatusCreated || token == "" {
+		t.Fatalf("gateway token as %s: HTTP %d %v", runtimeRole, tok.code, tok.body)
+	}
+
+	// Gateway on the runtime pool, calling the secret upstream.
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	key, err := custody.NewServerKey(base64.StdEncoding.EncodeToString(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(up.srv.Certificate())
+	g := gateway.New(rt, key, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}), quietLog())
+	mux := http.NewServeMux()
+	mux.Handle("/mcp/{gateway}", g.Handler())
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	endpoint := srv.URL + "/mcp/" + strings.TrimPrefix(tok.body["url"].(string), "https://mcpkg.test/mcp/")
+	s := mcpSession(t, endpoint, token)
+	if text, failed := callTool(ctx, s, fmt.Sprintf("c%d__echo", connID), map[string]any{"text": "hi"}); failed || text != "echo: hi" {
+		t.Fatalf("call as %s: %q (failed=%v)", runtimeRole, text, failed)
 	}
 }
 
