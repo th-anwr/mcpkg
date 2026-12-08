@@ -51,6 +51,19 @@ func EventID() string {
 // Append writes one event through mcpkg_audit_append and returns its id.
 // It must run inside the transaction that performs the audited change.
 func Append(ctx context.Context, q Executor, e Event) (string, error) {
+	_, b, err := eventJSON(e)
+	if err != nil {
+		return "", err
+	}
+	var id string
+	if err := q.QueryRowContext(ctx, `SELECT mcpkg_audit_append($1::jsonb)`, string(b)).Scan(&id); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// eventJSON builds the allowlisted helper argument and the event id to use.
+func eventJSON(e Event) (string, []byte, error) {
 	if e.EventID == "" {
 		e.EventID = EventID()
 	}
@@ -83,14 +96,7 @@ func Append(ctx context.Context, q Executor, e Event) (string, error) {
 		"request_id":       e.RequestID,
 		"trace_id":         e.TraceID,
 	})
-	if err != nil {
-		return "", err
-	}
-	var id string
-	if err := q.QueryRowContext(ctx, `SELECT mcpkg_audit_append($1::jsonb)`, string(b)).Scan(&id); err != nil {
-		return "", err
-	}
-	return id, nil
+	return e.EventID, b, err
 }
 
 // Outbox queues one delivery record referencing an appended event. DedupeKey
