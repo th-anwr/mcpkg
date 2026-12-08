@@ -25,6 +25,7 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 | 2026-12-02 06:25 | `v0.1.11` (`0a030a1`) | core only, from `.wt/gateway` (its `.env` now holds `CUSTODY_KEY`); workers stay on `v0.1.10` | Windows 11, Git Bash | Up after one retry (N39). Gateway call path, MCP OAuth, console, discovery mode, rate limits, N37/N38 fixes; migrations 007–009. |
 | 2026-12-02 20:22 | `v0.1.13` (`dcfdc72`) | core only, from `.wt/gateway`; no workers running | Windows 11, Git Bash | Up, but the home page and `/api/stats` answered 500 (N40). Site redesign: sidebar dashboard with dialogs, toasts and inline errors; light/dark theme; brand gradient; new sign-in, account and consent pages; README tables scroll. |
 | 2026-12-02 20:40 | `v0.1.14` (`94b6d15`) | core only, from `.wt/gateway` | Windows 11, Git Bash | Up. N40 fixed: home 200 in about 1.2 s, `/api/stats` 200. |
+| 2026-12-08 12:44 | `v0.1.20` (`0b09a7d`) | core only, from `.wt/gateway`; no workers running | Windows 11, Git Bash | Up after a 2.5-minute Caddy outage: the full disk had emptied its certificate metadata (N43), so new certificates were obtained. `v0.1.18` image removed; log limits on every service; disk 53% used |
 
 Site: `http://23.23.102.237` (plain HTTP, no domain yet). Checks after each deploy:
 
@@ -63,7 +64,7 @@ ok
 | N18 | Low | `python3` is the Microsoft Store alias on Windows | Fixed in `8aba0db` |
 | N19 | Low | Parallel pushes race on `~/.ssh/known_hosts` | Fixed in `8aba0db` |
 | N40 | High | After the v0.1.13 restart the home page and `/api/stats` answered 500: the per-source count in the catalog snapshot read about 2 GB of TOAST and took 44 s on a cold cache, past the snapshot's 30 s timeout | Fixed in `v0.1.14`: counted in the background at most hourly; snapshots use the plain counts (0.3 s) |
-| N43 | High | The core's disk filled: 14 kept backups, old images and Caddy's unlimited log. Postgres could not write from 2026-12-06 17:00 UTC; `/healthz` answered 503 until space was freed | Space freed 2026-12-08 11:37 UTC; fix on branch `fix/n43-disk-full` |
+| N43 | High | The core's disk filled: 14 kept backups, old images and Caddy's unlimited log. Postgres could not write from 2026-12-06 17:00 UTC; `/healthz` answered 503 until space was freed | Space freed 2026-12-08 11:37 UTC; fixed in `v0.1.20` (`0b09a7d`), deployed 12:44 UTC |
 
 ## Open issues
 
@@ -962,12 +963,24 @@ What filled the disk:
 
 The disk went from 100% to 51% used (14 GB free). Postgres finished crash recovery by itself at 11:37:13 UTC, so nothing was restarted. `/healthz` and `/search` answer 200, and web and db report healthy.
 
-**Fix (branch `fix/n43-disk-full`).**
+**Fix (`v0.1.20`, `0b09a7d`).**
 
 - `scripts/backup.sh` keeps 3 dumps (`BACKUP_KEEP`), skips the dump when the disk can't hold twice the last one, and never keeps a partial or empty dump. Tested with a stub `docker`: a failed dump leaves no file, a low disk skips with exit 1, and a good run keeps the newest 3 and deletes empty files.
 - `db`, `egress-proxy` and `caddy` get the same log limits as the other services (3 files of 20 MB). `docker compose config` on the core shows the limits on all 8 services.
 - Each deploy removes older release images. It keeps the running tag and the newest older one, and leaves local builds such as `mcpkg-runner:latest` alone.
 
-The deploy recreates `db` and `caddy` for the new log settings, a few seconds of downtime.
-
 Still open: copy each dump off AWS (the 2026-11-11 suspension notes already ask for it), find what grew `tools` (2.9 GB) between 12-01 and 12-03, and alert when the disk passes 80%.
+
+### v0.1.20 deploy (2026-12-08 12:44 UTC): N43 fix, then a Caddy outage
+
+`v0.1.20` (`0b09a7d`) shipped the N43 fix to the core, from `.wt/gateway`. Migrate exited 0, and web, db, scheduler and the light worker came back healthy with no errors in the web log. The deploy removed the `v0.1.18` image and kept `v0.1.19` for a rollback. `db`, `caddy` and `web` now log with `max-size: 20m, max-file: 3`. Disk: 53% used.
+
+Caddy then failed to start, so the site answered nothing from 12:44:41 to 12:47:05 UTC (11 restarts):
+
+```
+Error: loading initial config: ... managing certificates for [mcpkglabs.com www.mcpkglabs.com]: ... mcpkglabs.com: caching certificate: decoding certificate metadata: unexpected end of JSON input
+```
+
+Caddy had rewritten both certificates' metadata files (`mcpkglabs.com.json` and `www.mcpkglabs.com.json`) while the disk was full, at 20:15 UTC on 12-06 and 00:25 UTC on 12-07, and both were left empty. The old container held the certificates in memory and kept serving, so any restart would have failed the same way. The certificates and keys were intact. With the two empty files moved aside (`*.json.empty-20261208`), Caddy obtained new certificates from Let's Encrypt 3 seconds after a restart (valid until 2027-03-08). `/healthz`, `/search`, `/` and `/signin` answer 200.
+
+Lesson: after a full disk, check every service's state files before anything restarts, not only the database's.
