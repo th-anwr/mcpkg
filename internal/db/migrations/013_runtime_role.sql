@@ -214,10 +214,22 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
   WHERE gw.workspace_id = p_workspace_id AND gw.id = p_gateway_id;
 $$;
 
--- Account-level INSERT paths: a new workspace is inserted by its future owner
--- before any scope exists, and the owner principal is inserted at the same
--- time. The account-scoped WITH CHECK keeps one account from minting rows for
--- another account.
-CREATE POLICY app_insert ON workspaces FOR INSERT WITH CHECK (true);
-CREATE POLICY app_insert ON principals FOR INSERT
-  WITH CHECK (account_id = current_setting('mcpkg.account_id', true)::bigint);
+-- console createWorkspace: new workspace plus its owner principal, atomically.
+-- SECURITY DEFINER: workspaces and principals are row-level secured and the
+-- runtime role has no workspace scope at this point; the table owner bypasses
+-- the tenant policies. The owned-workspace cap stays in the caller (helper
+-- mcpkg_owned_workspace_count) so the error stays a console-level conflict.
+CREATE OR REPLACE FUNCTION mcpkg_workspace_create(p_account bigint, p_name text, p_trial_ends timestamptz)
+RETURNS TABLE (workspace_id bigint, public_id text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_ws  bigint;
+  v_pub text;
+BEGIN
+  v_pub := 'ws_' || substr(md5(random()::text || clock_timestamp()::text), 1, 20);
+  INSERT INTO workspaces (public_id, name, created_by, trial_ends_at)
+    VALUES (v_pub, p_name, p_account, p_trial_ends) RETURNING id INTO v_ws;
+  INSERT INTO principals (workspace_id, kind, account_id, role)
+    VALUES (v_ws, 'member', p_account, 'owner');
+  RETURN QUERY SELECT v_ws, v_pub;
+END $$;

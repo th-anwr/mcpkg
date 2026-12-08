@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -96,12 +95,6 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request, acct authn
 		return
 	}
 	defer tx.Rollback()
-	// ADR-0009: the account-scoped context that lets the runtime role insert
-	// the workspace and its owner principal through the app_insert policies.
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('mcpkg.account_id', $1, true)`, strconv.FormatInt(acct.ID, 10)); err != nil {
-		a.fail(w, err)
-		return
-	}
 	var owned int64
 	if err := tx.QueryRowContext(ctx, `SELECT mcpkg_owned_workspace_count($1)`, acct.ID).Scan(&owned); err != nil {
 		a.fail(w, err)
@@ -112,14 +105,13 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request, acct authn
 		return
 	}
 	p := plan.NewTrial(a.Now())
-	pub := randomID("ws_")
+	// ADR-0009: workspace and owner principal are created by a SECURITY
+	// DEFINER helper, because both tables are row-level secured and no
+	// workspace scope exists yet.
 	var wsID int64
-	if err := tx.QueryRowContext(ctx, `INSERT INTO workspaces (public_id, name, created_by, trial_ends_at) VALUES ($1, $2, $3, $4) RETURNING id`,
-		pub, name, acct.ID, p.TrialEndsAt).Scan(&wsID); err != nil {
-		a.fail(w, err)
-		return
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO principals (workspace_id, kind, account_id, role) VALUES ($1, 'member', $2, 'owner')`, wsID, acct.ID); err != nil {
+	var pub string
+	if err := tx.QueryRowContext(ctx, `SELECT workspace_id, public_id FROM mcpkg_workspace_create($1, $2, $3)`,
+		acct.ID, name, p.TrialEndsAt).Scan(&wsID, &pub); err != nil {
 		a.fail(w, err)
 		return
 	}
