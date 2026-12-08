@@ -86,3 +86,4 @@ REVOKE UPDATE, DELETE ON outbox FROM mcpkg_app;
 -- goes through the SECURITY DEFINER helper, so no direct grant is needed.
 GRANT INSERT ON outbox TO mcpkg_tenant;
 GRANT SELECT ON audit_events, outbox TO mcpkg_tenant;
+GRANT USAGE, SELECT ON SEQUENCE outbox_id_seq, audit_events_id_seq TO mcpkg_tenant;
