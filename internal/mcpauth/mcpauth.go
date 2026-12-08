@@ -148,7 +148,9 @@ func (s *Server) asMetadata(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) prMetadata(w http.ResponseWriter, r *http.Request) {
 	pub := r.PathValue("gateway")
 	var exists bool
-	if err := s.DB.QueryRowContext(r.Context(), `SELECT EXISTS (SELECT 1 FROM gateways WHERE public_id = $1)`, pub).Scan(&exists); err != nil {
+	// SECURITY DEFINER helper (ADR-0009): gateways is row-level secured and
+	// this lookup has no workspace scope.
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT mcpkg_gateway_exists($1)`, pub).Scan(&exists); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -328,8 +330,8 @@ func (s *Server) check(r *http.Request, q url.Values) authRequest {
 		return a
 	}
 	var paidUntil sql.NullTime
-	err = s.DB.QueryRowContext(ctx, `SELECT gw.id, gw.workspace_id, gw.name, w.name, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
-		FROM gateways gw JOIN workspaces w ON w.id = gw.workspace_id WHERE gw.public_id = $1`, pub).
+	err = s.DB.QueryRowContext(ctx, `SELECT gateway_id, workspace_id, gateway_name, workspace_name, trial_ends_at, paid_seat_blocks, paid_until
+		FROM mcpkg_gateway_authorize_info($1)`, pub).
 		Scan(&a.gatewayID, &a.workspaceID, &a.gatewayName, &a.workspace, &a.gatewayPlan.TrialEndsAt, &a.gatewayPlan.PaidBlocks, &paidUntil)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -346,7 +348,7 @@ func (s *Server) check(r *http.Request, q url.Values) authRequest {
 	}
 	a.account = acct
 	var status string
-	err = s.DB.QueryRowContext(ctx, `SELECT id, status FROM principals WHERE workspace_id = $1 AND account_id = $2 AND kind = 'member'`,
+	err = s.DB.QueryRowContext(ctx, `SELECT id, status FROM mcpkg_principal_for_account($1, $2)`,
 		a.workspaceID, acct.ID).Scan(&a.principalID, &status)
 	if err != nil || status != "active" {
 		a.page = fmt.Sprintf("You're not a member of workspace %q, which owns gateway %q. If someone shared it with you, accept the invitation in your console first, then connect again.",
@@ -594,22 +596,34 @@ type Caller struct {
 	Plan                                         plan.Workspace
 }
 
-// VerifyAccessToken looks up an OAuth access token for the gateway.
+// VerifyAccessToken looks up an OAuth access token for the gateway. The
+// token row and the gateway/plan join go through SECURITY DEFINER helpers
+// (ADR-0009): the runtime role has no workspace scope at this point.
 func VerifyAccessToken(ctx context.Context, db *sql.DB, token string, now time.Time) (Caller, error) {
 	var c Caller
 	var expires time.Time
 	var revoked bool
 	var paidUntil sql.NullTime
-	err := db.QueryRowContext(ctx, `SELECT t.id, t.workspace_id, t.gateway_id, t.principal_id, t.access_expires_at, t.revoked_at IS NOT NULL,
-			g.public_id, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
-		FROM oauth_tokens t JOIN gateways g ON g.workspace_id = t.workspace_id AND g.id = t.gateway_id JOIN workspaces w ON w.id = t.workspace_id
-		WHERE t.access_hash = $1`, hashOf(token)).Scan(&c.TokenID, &c.WorkspaceID, &c.GatewayID, &c.PrincipalID, &expires, &revoked,
-		&c.GatewayPublicID, &c.Plan.TrialEndsAt, &c.Plan.PaidBlocks, &paidUntil)
+	err := db.QueryRowContext(ctx, `SELECT id, workspace_id, gateway_id, principal_id, access_expires_at, revoked
+		FROM mcpkg_oauth_access_token($1)`, hashOf(token)).
+		Scan(&c.TokenID, &c.WorkspaceID, &c.GatewayID, &c.PrincipalID, &expires, &revoked)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (revoked || !now.Before(expires))) {
 		return Caller{}, ErrInvalidToken
 	}
+	if err != nil {
+		return Caller{}, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT public_id, trial_ends_at, paid_seat_blocks, paid_until
+		FROM mcpkg_gateway_public_and_plan($1, $2)`, c.WorkspaceID, c.GatewayID).
+		Scan(&c.GatewayPublicID, &c.Plan.TrialEndsAt, &c.Plan.PaidBlocks, &paidUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Caller{}, ErrInvalidToken
+	}
+	if err != nil {
+		return Caller{}, err
+	}
 	c.Plan.PaidUntil = paidUntil.Time
-	return c, err
+	return c, nil
 }
 
 var verifierChars = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)

@@ -156,12 +156,10 @@ func (g *Gateway) authenticate(r *http.Request) (caller, int, string) {
 		var revoked bool
 		var paidUntil sql.NullTime
 		// Account-level lookup by token hash, before any workspace is known.
-		err := g.DB.QueryRowContext(ctx, `SELECT t.id, t.workspace_id, t.gateway_id, t.principal_id, t.expires_at, t.revoked_at IS NOT NULL,
-				gw.public_id, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
-			FROM gateway_tokens t
-			JOIN gateways gw ON gw.workspace_id = t.workspace_id AND gw.id = t.gateway_id
-			JOIN workspaces w ON w.id = t.workspace_id
-			WHERE t.token_hash = $1`, sum[:]).Scan(&c.tokenID, &c.workspaceID, &c.gatewayID, &c.principalID, &expires, &revoked,
+		// SECURITY DEFINER helper (ADR-0009): the join spans RLS tables.
+		err := g.DB.QueryRowContext(ctx, `SELECT id, workspace_id, gateway_id, principal_id, expires_at, revoked, public_id,
+				trial_ends_at, paid_seat_blocks, paid_until
+			FROM mcpkg_gateway_token_by_hash($1)`, sum[:]).Scan(&c.tokenID, &c.workspaceID, &c.gatewayID, &c.principalID, &expires, &revoked,
 			&publicID, &p.TrialEndsAt, &p.PaidBlocks, &paidUntil)
 		switch {
 		case errors.Is(err, sql.ErrNoRows), err == nil && (revoked || !now.Before(expires)):

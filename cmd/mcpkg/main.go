@@ -126,11 +126,14 @@ func open(ctx context.Context, cfg config.Config, log *slog.Logger) (*app.App, e
 }
 
 func cmdMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error {
-	a, err := open(ctx, cfg, log)
+	// Migrations run as the owner role (ADR-0009): the runtime mcpkg_app role
+	// has no DDL. MIGRATOR_DATABASE_URL selects the owner connection.
+	conn, err := db.Open(ctx, cfg.MigratorURL())
 	if err != nil {
 		return err
 	}
-	applied, err := db.Migrate(ctx, a.DB)
+	defer conn.Close()
+	applied, err := db.Migrate(ctx, conn)
 	for _, m := range applied {
 		log.Info("applied migration", "file", m)
 	}
@@ -290,9 +293,15 @@ func cmdServe(ctx context.Context, cfg config.Config, log *slog.Logger, args []s
 		return err
 	}
 	if *migrate {
-		if _, err := db.Migrate(ctx, a.DB); err != nil {
+		conn, err := db.Open(ctx, cfg.MigratorURL())
+		if err != nil {
 			return err
 		}
+		if _, err := db.Migrate(ctx, conn); err != nil {
+			conn.Close()
+			return err
+		}
+		conn.Close()
 	}
 	res := a.Resolver()
 	srv, err := web.New(cfg, a.Store, res, log)
