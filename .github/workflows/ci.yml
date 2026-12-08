@@ -180,3 +180,48 @@ jobs:
           name: bench-gate-report
           path: bench/gate.json
           if-no-files-found: ignore
+
+  # Milestone gates from the rev 1.5 handoff (docs/ACCEPTANCE.md). They fail
+  # until each milestone is built, so this job may fail without failing the
+  # run, and the deploy gate (deploy/aws/lib.sh) doesn't read it.
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: github.event_name != 'schedule'
+    continue-on-error: true
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: mcpkg
+          POSTGRES_PASSWORD: mcpkg
+          POSTGRES_DB: mcpkg_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U mcpkg -d mcpkg_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: milestone gates
+        run: |
+          set -o pipefail
+          go test -tags acceptance ./internal/e2e -run '^TestM[0-9]_' -v -count=1 | tee acceptance.log
+        env:
+          TEST_DATABASE_URL: postgres://mcpkg:mcpkg@localhost:5432/mcpkg_test?sslmode=disable
+      - name: summary
+        if: always()
+        run: |
+          {
+            echo "### Milestone gates"
+            echo
+            echo "| Gate | Result |"
+            echo "|---|---|"
+            sed -nE 's/^--- (PASS|FAIL|SKIP): (TestM[0-9]_[A-Za-z0-9_]+).*/| \2 | \1 |/p' acceptance.log
+            echo
+            echo "Missing, from the failure messages:"
+            echo
+            grep -oE 'NOT BUILT \([^)]*\)[^"]*' acceptance.log | sort -u | sed 's/^/- /' || true
+          } >> "$GITHUB_STEP_SUMMARY"
