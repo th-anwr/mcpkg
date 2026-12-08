@@ -446,10 +446,18 @@ func TestM1_AppRunsAsRuntimeRole(t *testing.T) {
 	defer rt.Close()
 	rt.SetMaxOpenConns(4)
 
-	// authn + console on the runtime pool.
+	// authn + console on the runtime pool, with custody configured so
+	// credentials can be sealed through the console API.
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	key, err := custody.NewServerKey(base64.StdEncoding.EncodeToString(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := authn.DBStore{DB: rt}
 	auth := authn.New([]*authn.Provider{authn.GitHub("id", "secret")}, store, "https://mcpkg.test", "key", nil)
 	api := console.New(rt, auth, "https://mcpkg.test", quietLog())
+	api.Custody = key
 	h := &consoleHarness{t: t, api: api, store: store}
 	alice := h.signIn("alice-runtime")
 
@@ -464,14 +472,13 @@ func TestM1_AppRunsAsRuntimeRole(t *testing.T) {
 		t.Fatalf("me as %s: HTTP %d %v", runtimeRole, me.code, me.body)
 	}
 
-	// Connection: inserted directly, because the console API refuses loopback
-	// endpoints; everything else goes through the app under the runtime role.
-	var wsID int64
-	if err := conn.QueryRowContext(ctx, `SELECT id FROM workspaces WHERE public_id = $1`, ws.body["id"]).Scan(&wsID); err != nil {
-		t.Fatal(err)
-	}
+	// Connection: created through the API with a public-looking endpoint, then
+	// pointed at the loopback test upstream directly, because the API refuses
+	// loopback endpoints; everything else goes through the app under the
+	// runtime role.
 	up := newSecretUpstream(t, "runtime-secret")
-	connID := h.id("connection", h.call(alice, http.MethodPost, base+"/connections", `{"name":"echo","endpoint_url":"https://api.example.com/mcp"}`))
+	connID := h.id("connection", h.call(alice, http.MethodPost, base+"/connections",
+		`{"name":"echo","endpoint_url":"https://api.example.com/mcp","scope":"workspace"}`))
 	if _, err := conn.ExecContext(ctx, `UPDATE connections SET endpoint_url = $1 WHERE id = $2`, up.srv.URL, connID); err != nil {
 		t.Fatal(err)
 	}
@@ -486,12 +493,6 @@ func TestM1_AppRunsAsRuntimeRole(t *testing.T) {
 	}
 
 	// Gateway on the runtime pool, calling the secret upstream.
-	raw := make([]byte, 32)
-	_, _ = rand.Read(raw)
-	key, err := custody.NewServerKey(base64.StdEncoding.EncodeToString(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
 	pool := x509.NewCertPool()
 	pool.AddCert(up.srv.Certificate())
 	g := gateway.New(rt, key, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}), quietLog())
