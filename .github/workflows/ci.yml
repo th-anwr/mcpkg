@@ -29,6 +29,8 @@ jobs:
           go-version-file: go.mod
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: gofmt diff (temporary, remove before merge)
+        run: gofmt -d . || true
       - run: go vet ./...
       - run: go build ./...
       - name: unit tests
