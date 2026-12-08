@@ -80,3 +80,9 @@ END $$;
 -- granted full DML, so take UPDATE/DELETE back on these two tables.
 REVOKE UPDATE, DELETE ON audit_events FROM mcpkg_app;
 REVOKE UPDATE, DELETE ON outbox FROM mcpkg_app;
+
+-- Scoped transactions run as mcpkg_tenant, which writes outbox rows directly
+-- and will read audit rows for the workspace views. The audit_events INSERT
+-- goes through the SECURITY DEFINER helper, so no direct grant is needed.
+GRANT INSERT ON outbox TO mcpkg_tenant;
+GRANT SELECT ON audit_events, outbox TO mcpkg_tenant;
