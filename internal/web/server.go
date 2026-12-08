@@ -35,6 +35,7 @@ import (
 	"github.com/mcpkg/mcpkg/internal/gateway"
 	"github.com/mcpkg/mcpkg/internal/mcpauth"
 	"github.com/mcpkg/mcpkg/internal/model"
+	"github.com/mcpkg/mcpkg/internal/ratelimit"
 	"github.com/mcpkg/mcpkg/internal/store"
 	"github.com/mcpkg/mcpkg/internal/submit"
 )
@@ -87,6 +88,14 @@ type Server struct {
 	snap         *catalogSnapshot
 	snapBuilding bool       // a background rebuild is running
 	buildMu      sync.Mutex // builds never overlap
+
+	// Per-address limits on the public, unauthenticated surfaces (handoff S4,
+	// gate TestM1_RateLimitsOnPublicEndpoints). In-memory per process; keyed by
+	// ratelimit.ClientIP, which trusts the last X-Forwarded-For hop — correct
+	// only while Caddy is the sole edge (issue N26 in ISSUES-NEW).
+	searchLimit *ratelimit.Limiter // /api/search: bursts of scrapers
+	startLimit  *ratelimit.Limiter // /auth/{provider}/start: sign-in brute force
+	submitLimit *ratelimit.Limiter // POST /submit: submission spam
 
 	srcMu       sync.Mutex
 	srcCounts   map[string]int // tools per discovery source; nil until the first count
@@ -269,7 +278,15 @@ func (s *Server) buildSnapshot(ctx context.Context) (*catalogSnapshot, error) {
 
 // New parses templates.
 func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Logger) (*Server, error) {
-	s := &Server{Cfg: cfg, Store: st, Resolver: res, Log: log, pages: map[string]*template.Template{}}
+	s := &Server{
+		Cfg: cfg, Store: st, Resolver: res, Log: log, pages: map[string]*template.Template{},
+		// Handoff S4: per-address limits on the public surfaces. Bursts are
+		// local overload protection; they reset on restart and multiply with
+		// replicas (handoff section 6).
+		searchLimit: ratelimit.New(120/3600.0, 120), // search: 2/min sustained, bursts of 120
+		startLimit:  ratelimit.New(10/3600.0, 10),   // sign-in start: 10/hour per address
+		submitLimit: ratelimit.New(10/3600.0, 10),   // submit: matches the DB cap of 10/hour per client
+	}
 	if st != nil {
 		s.Auth = authn.New([]*authn.Provider{authn.GitHub(cfg.GitHubClientID, cfg.GitHubClientSecret), authn.Google(cfg.GoogleClientID, cfg.GoogleClientSecret)},
 			authn.DBStore{DB: st.DB}, cfg.SiteURL, cfg.SessionSecret, log)
@@ -382,6 +399,23 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Content-Security-Policy", cspHeader("'self'"))
+		// Per-address limits before any handler runs; the security headers are
+		// already set so the 429 answers carry them (handoff S4).
+		var lim *ratelimit.Limiter
+		switch {
+		case r.URL.Path == "/api/search":
+			lim = s.searchLimit
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/auth/") && strings.HasSuffix(r.URL.Path, "/start"):
+			lim = s.startLimit
+		case r.Method == http.MethodPost && r.URL.Path == "/submit":
+			lim = s.submitLimit
+		}
+		if lim != nil {
+			if ok, wait := lim.Allow(ratelimit.ClientIP(r)); !ok {
+				ratelimit.RetryAfter(w, wait, "too many requests from your address")
+				return
+			}
+		}
 		if (strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/v1/")) || strings.HasPrefix(r.URL.Path, "/v0.1/") || r.URL.Path == "/llms.txt" || strings.HasSuffix(r.URL.Path, "/install.md") {
 			h.Set("Access-Control-Allow-Origin", "*")
 		}
