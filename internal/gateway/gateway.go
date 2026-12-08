@@ -29,6 +29,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mcpkg/mcpkg/internal/audit"
+	"github.com/mcpkg/mcpkg/internal/broker"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mcpkg/mcpkg/internal/console"
@@ -51,7 +54,8 @@ const (
 type Gateway struct {
 	DB      *sql.DB
 	Custody *custody.ServerKey // nil: no connection can be used
-	HTTP    *http.Client       // must come from egress.Client
+	Broker  *broker.Broker    // ADR-0010: credentials decrypt inside the broker
+	HTTP    *http.Client      // must come from egress.Client
 	Log     *slog.Logger
 	Now     func() time.Time
 	Version string
@@ -84,16 +88,36 @@ type connection struct {
 	kind, headerName  string
 	keyID             string
 	nonce, ciphertext []byte
+	envelopeVersion   string
+	wrappedDEK        []byte
+	wrapKeyRef        string
+	wrapVersion       int
+	keyVersion        int
+	revision          int
 }
 
 func (c connection) sealed() custody.Sealed {
 	return custody.Sealed{KeyID: c.keyID, Nonce: c.nonce, Ciphertext: c.ciphertext}
 }
 
+// toBroker is the credential row snapshot the broker works on; the plaintext
+// never leaves the broker (ADR-0010).
+func (c connection) toBroker() broker.Connection {
+	return broker.Connection{
+		ID: c.id, Kind: c.kind, HeaderName: c.headerName, CredVersion: c.credVersion,
+		KeyID: c.keyID, Nonce: c.nonce, Ciphertext: c.ciphertext,
+		EnvelopeVersion: c.envelopeVersion, WrappedDEK: c.wrappedDEK, WrapKeyRef: c.wrapKeyRef,
+		WrapVersion: c.wrapVersion, KeyVersion: c.keyVersion, Revision: c.revision,
+	}
+}
+
 // New returns a Gateway. http must be an egress-guarded client.
 func New(db *sql.DB, key *custody.ServerKey, http *http.Client, log *slog.Logger) *Gateway {
 	return &Gateway{DB: db, Custody: key, HTTP: http, Log: log, Now: time.Now, Version: "1", tools: map[toolsKey]toolsEntry{},
-		limit: ratelimit.New(10, 40)}
+		limit: ratelimit.New(10, 40),
+		// ADR-0010: credentials decrypt inside the broker. Keys is nil until
+		// a key service is configured; envelope v2 then fails closed.
+		Broker: broker.New(db, nil, key, log)}
 }
 
 // Handler authenticates, then hands the request to a stateless MCP server
@@ -208,7 +232,9 @@ func (g *Gateway) connections(ctx context.Context, c caller) (string, []connecti
 		if err := tx.QueryRowContext(ctx, `SELECT tool_mode FROM gateways WHERE workspace_id = $1 AND id = $2`, c.workspaceID, c.gatewayID).Scan(&mode); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cc.version, cc.kind, cc.header_name, cc.key_id, cc.nonce, cc.ciphertext
+		rows, err := tx.QueryContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cc.version, cc.kind, cc.header_name, cc.key_id, cc.nonce, cc.ciphertext,
+				COALESCE(cc.envelope_version, 'v1'), cc.wrapped_dek, COALESCE(cc.wrap_key_ref, ''), COALESCE(cc.wrap_version, 0),
+				COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1)
 			FROM gateway_connections gc
 			JOIN connections cn ON cn.workspace_id = gc.workspace_id AND cn.id = gc.connection_id
 			JOIN connection_credentials cc ON cc.connection_id = cn.id
@@ -219,7 +245,8 @@ func (g *Gateway) connections(ctx context.Context, c caller) (string, []connecti
 		defer rows.Close()
 		for rows.Next() {
 			var x connection
-			if err := rows.Scan(&x.id, &x.name, &x.endpoint, &x.credVersion, &x.kind, &x.headerName, &x.keyID, &x.nonce, &x.ciphertext); err != nil {
+			if err := rows.Scan(&x.id, &x.name, &x.endpoint, &x.credVersion, &x.kind, &x.headerName, &x.keyID, &x.nonce, &x.ciphertext,
+				&x.envelopeVersion, &x.wrappedDEK, &x.wrapKeyRef, &x.wrapVersion, &x.keyVersion, &x.revision); err != nil {
 				return err
 			}
 			out = append(out, x)
@@ -381,10 +408,13 @@ func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID int64
 	var hasCredential bool
 	err := console.InWorkspace(ctx, g.DB, workspaceID, func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cn.status, cc.connection_id IS NOT NULL, COALESCE(cc.version, 0),
-				COALESCE(cc.kind, ''), COALESCE(cc.header_name, ''), COALESCE(cc.key_id, ''), cc.nonce, cc.ciphertext
+				COALESCE(cc.kind, ''), COALESCE(cc.header_name, ''), COALESCE(cc.key_id, ''), cc.nonce, cc.ciphertext,
+				COALESCE(cc.envelope_version, 'v1'), cc.wrapped_dek, COALESCE(cc.wrap_key_ref, ''), COALESCE(cc.wrap_version, 0),
+				COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1)
 			FROM connections cn LEFT JOIN connection_credentials cc ON cc.connection_id = cn.id
 			WHERE cn.workspace_id = $1 AND cn.id = $2`, workspaceID, connectionID).
-			Scan(&conn.id, &conn.name, &conn.endpoint, &status, &hasCredential, &conn.credVersion, &conn.kind, &conn.headerName, &conn.keyID, &conn.nonce, &conn.ciphertext)
+			Scan(&conn.id, &conn.name, &conn.endpoint, &status, &hasCredential, &conn.credVersion, &conn.kind, &conn.headerName, &conn.keyID, &conn.nonce, &conn.ciphertext,
+				&conn.envelopeVersion, &conn.wrappedDEK, &conn.wrapKeyRef, &conn.wrapVersion, &conn.keyVersion, &conn.revision)
 	})
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -488,10 +518,37 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			if !d.Allowed || d.RequireApproval {
 				state = "denied"
 			}
-			return tx.QueryRowContext(ctx, `INSERT INTO invocations (workspace_id, gateway_id, connection_id, principal_id, token_id, tool_name,
+			// Durable audit + outbox in the same transaction as the admission
+			// record (ADR-0011): if this write fails, the call is not sent.
+			var accountID int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(account_id, 0) FROM principals WHERE workspace_id = $1 AND id = $2`,
+				c.workspaceID, c.principalID).Scan(&accountID); err != nil {
+				return err
+			}
+			if err := tx.QueryRowContext(ctx, `INSERT INTO invocations (workspace_id, gateway_id, connection_id, principal_id, token_id, tool_name,
 					decision, grant_id, state, request_bytes, finished_at)
 				VALUES ($1, $2, $3, $4, NULLIF($5, 0), $6, $7, NULLIF($8, 0), $9, $10, CASE WHEN $9 = 'denied' THEN now() END) RETURNING id`,
-				c.workspaceID, c.gatewayID, conn.id, c.principalID, c.tokenID, tool, reason, d.GrantID, state, len(args)).Scan(&invID)
+				c.workspaceID, c.gatewayID, conn.id, c.principalID, c.tokenID, tool, reason, d.GrantID, state, len(args)).Scan(&invID); err != nil {
+				return err
+			}
+			evID, err := audit.Append(ctx, tx, audit.Event{
+				ActorKind: "principal", ActorID: c.principalID, AccountID: accountID,
+				WorkspaceID: c.workspaceID, GatewayID: c.gatewayID,
+				Action: "gateway.call.admit", Decision: reason, Stage: state,
+				Payload: map[string]any{"invocation_id": invID, "connection_id": conn.id, "tool": tool},
+			})
+			if err != nil {
+				return err
+			}
+			if state == "admitted" {
+				if err := audit.Outbox(ctx, tx, evID, "gateway.call.admitted",
+					map[string]any{"invocation_id": invID, "workspace_id": c.workspaceID, "gateway_id": c.gatewayID,
+						"connection_id": conn.id, "tool": tool, "principal_id": c.principalID},
+					"inv:"+strconv.FormatInt(invID, 10)); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			g.logErr("admit call", err)
@@ -552,19 +609,32 @@ func (g *Gateway) dial(ctx context.Context, c caller, conn connection) (*mcp.Cli
 }
 
 func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refresh bool) (*mcp.ClientSession, bool, error) {
-	header, value, err := g.credential(ctx, c, conn, refresh)
-	if err != nil {
-		return nil, false, err
-	}
 	u, err := url.Parse(conn.endpoint)
 	if err != nil {
 		return nil, false, err
 	}
 	refused := new(atomic.Bool)
-	hc := &http.Client{
-		Transport:     credentialTransport{base: g.HTTP.Transport, host: u.Host, header: header, value: value, refused: refused},
-		Timeout:       g.HTTP.Timeout,
-		CheckRedirect: g.HTTP.CheckRedirect,
+	var hc *http.Client
+	if conn.kind == upstream.Kind {
+		// OAuth provider tokens still live on the upstream path (tracked
+		// follow-up in the PR); everything else goes through the broker.
+		header, value, err := g.credential(ctx, c, conn, refresh)
+		if err != nil {
+			return nil, false, err
+		}
+		hc = &http.Client{
+			Transport:     credentialTransport{base: g.HTTP.Transport, host: u.Host, header: header, value: value, refused: refused},
+			Timeout:       g.HTTP.Timeout,
+			CheckRedirect: g.HTTP.CheckRedirect,
+		}
+	} else {
+		// ADR-0010: the broker decrypts and applies the credential; the
+		// plaintext never reaches the gateway.
+		rt, err := g.Broker.Transport(ctx, c.workspaceID, conn.toBroker(), g.HTTP.Transport, u.Host, refused)
+		if err != nil {
+			return nil, false, err
+		}
+		hc = &http.Client{Transport: rt, Timeout: g.HTTP.Timeout, CheckRedirect: g.HTTP.CheckRedirect}
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "mcpkg-gateway", Version: g.Version}, nil)
 	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: conn.endpoint, HTTPClient: hc, MaxRetries: 1}, nil)
