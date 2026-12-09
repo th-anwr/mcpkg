@@ -72,8 +72,12 @@ type Config struct {
 	SessionSecret                      string // signs the sign-in round-trip cookie
 	// CustodyKey seals connection credentials (ADR-0004): base64 of 32 random bytes.
 	CustodyKey string
-	Addr       string
-	LogLevel   string
+	// BrokerKeyMaster is the DEV-ONLY software key service for envelope-v2
+	// credentials (ADR-0010). Production uses the managed KMS adapter; a
+	// https site configured with this is refused by Validate.
+	BrokerKeyMaster string
+	Addr            string
+	LogLevel        string
 }
 
 // Load reads the environment.
@@ -124,10 +128,11 @@ func Load() Config {
 		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
 		GitHubClientID: os.Getenv("GITHUB_CLIENT_ID"), GitHubClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
 		GoogleClientID: os.Getenv("GOOGLE_CLIENT_ID"), GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
-		SessionSecret: os.Getenv("SESSION_SECRET"),
-		CustodyKey:    os.Getenv("CUSTODY_KEY"),
-		Addr:          env("ADDR", ":8080"),
-		LogLevel:      env("LOG_LEVEL", "info"),
+		SessionSecret:   os.Getenv("SESSION_SECRET"),
+		CustodyKey:      os.Getenv("CUSTODY_KEY"),
+		BrokerKeyMaster: os.Getenv("BROKER_KEY_MASTER"),
+		Addr:            env("ADDR", ":8080"),
+		LogLevel:        env("LOG_LEVEL", "info"),
 	}
 	contact := "+" + c.SiteURL
 	if c.ContactEmail != "" {
@@ -155,6 +160,9 @@ const DefaultDatabaseURL = "postgres://postgres:postgres@127.0.0.1:5432/mcpkg?ss
 func (c Config) Validate() error {
 	if strings.HasPrefix(c.SiteURL, "https://") && c.DatabaseURL == DefaultDatabaseURL {
 		return errors.New("SITE_URL is https but DATABASE_URL is the development default: set DATABASE_URL in .env")
+	}
+	if strings.HasPrefix(c.SiteURL, "https://") && c.BrokerKeyMaster != "" {
+		return errors.New("BROKER_KEY_MASTER is a development-only software key service (ADR-0010); production must use the managed KMS adapter")
 	}
 	return nil
 }
