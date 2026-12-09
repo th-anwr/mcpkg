@@ -135,7 +135,6 @@ func TestM1_RuntimeRoleIsRestricted(t *testing.T) {
 	}
 }
 
-
 // TestM1_AccessTokensLastFifteenMinutes: new MCP access tokens last at most
 // 15 minutes; refresh keeps clients connected (handoff 5.2, S5).
 func TestM1_AccessTokensLastFifteenMinutes(t *testing.T) {
@@ -161,7 +160,6 @@ func TestM1_AccessTokensLastFifteenMinutes(t *testing.T) {
 	}
 }
 
-
 // TestM1_RateLimitsOnPublicEndpoints: one address can't hammer search or
 // sign-in; the site answers 429 (handoff S4). The counts are generous upper
 // bounds, not the limits themselves.
@@ -184,7 +182,6 @@ func TestM1_RateLimitsOnPublicEndpoints(t *testing.T) {
 		}
 	}
 }
-
 
 // TestM1_CaddyKeepsOAuthCodesOutOfLogs: OAuth codes and states never reach
 // Caddy's access log (handoff 3, credential ingress). That log records each
@@ -212,7 +209,6 @@ func TestM1_CaddyKeepsOAuthCodesOutOfLogs(t *testing.T) {
 		t.Error("NOT BUILT (M1, handoff 3): Caddy logs response headers, so the authorization code in the Location header of /oauth/authorize reaches the access log")
 	}
 }
-
 
 // TestM1_AppRunsAsRuntimeRole: the whole app â€” authn, console and gateway â€”
 // running on a connection pool that logs in as mcpkg_app, works end to end.
@@ -299,7 +295,6 @@ func TestM1_AppRunsAsRuntimeRole(t *testing.T) {
 
 // --- M1 remainder: ADR-0010/0011/0012 gates (failing until built) -----------
 
-
 func columnExists(t *testing.T, conn *sql.DB, table, column string) bool {
 	t.Helper()
 	var ok bool
@@ -310,7 +305,6 @@ func columnExists(t *testing.T, conn *sql.DB, table, column string) bool {
 	}
 	return ok
 }
-
 
 // TestM1_KMSEnvelopeAndBroker: the storage contract of ADR-0010. The v2
 // crypto behavior, wrap contexts and the no-fallback rule are covered by the
@@ -337,7 +331,6 @@ func TestM1_KMSEnvelopeAndBroker(t *testing.T) {
 	}
 }
 
-
 // TestM1_DurableAuditAndOutbox: the ADR-0011 storage and append contract.
 func TestM1_DurableAuditAndOutbox(t *testing.T) {
 	conn := testDB(t)
@@ -363,7 +356,6 @@ func TestM1_DurableAuditAndOutbox(t *testing.T) {
 		t.Errorf("mcpkg_app can modify audit_events; audit rows must be append-only for the runtime role (ADR-0011)")
 	}
 }
-
 
 // TestM1_AlertsAndTestedRestore: the ADR-0012 operations scripts exist and
 // cover the required failure classes. Delivery and restore drills themselves

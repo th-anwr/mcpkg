@@ -239,7 +239,6 @@ func TestM4_MissingMemberCredentialNeverFallsBack(t *testing.T) {
 	}
 }
 
-
 // provisionOwnerGateway asks for who's owner gateway and returns the HTTP
 // status and the gateway's public id. It runs in goroutines, so it reports a
 // failed request as status 0 instead of stopping the test.
