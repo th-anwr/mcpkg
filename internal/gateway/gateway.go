@@ -54,8 +54,8 @@ const (
 type Gateway struct {
 	DB      *sql.DB
 	Custody *custody.ServerKey // nil: no connection can be used
-	Broker  *broker.Broker    // ADR-0010: credentials decrypt inside the broker
-	HTTP    *http.Client      // must come from egress.Client
+	Broker  *broker.Broker     // ADR-0010: credentials decrypt inside the broker
+	HTTP    *http.Client       // must come from egress.Client
 	Log     *slog.Logger
 	Now     func() time.Time
 	Version string

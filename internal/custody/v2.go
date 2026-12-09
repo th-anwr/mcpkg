@@ -21,13 +21,13 @@ import (
 
 // EnvelopeV2 is a credential as stored in the v2 format.
 type EnvelopeV2 struct {
-	Nonce        []byte
-	Ciphertext   []byte
-	WrappedDEK   []byte
-	WrapKeyRef   string
-	WrapVersion  int
-	KeyVersion   int
-	Revision     int
+	Nonce       []byte
+	Ciphertext  []byte
+	WrappedDEK  []byte
+	WrapKeyRef  string
+	WrapVersion int
+	KeyVersion  int
+	Revision    int
 }
 
 // BindingV2 ties a sealed credential to exactly one subject and revision.
