@@ -29,9 +29,56 @@ import (
 )
 
 // M1 acceptance gates, kept in the normal test run: a regression on any of
+// these fails the go job and the deploy gate. TestM2_CatalogueConnector joined
+// them once it passed (M2, ADR-0013).
+
+// TestM2_CatalogueConnector: /mcp/catalogue is a read-only MCP endpoint that
+// any signed-in person can authorize without a workspace, with the catalogue
+// tools (handoff 7, F3).
+func TestM2_CatalogueConnector(t *testing.T) {
+	a := newWebApp(t)
+	resource := a.site + "/mcp/catalogue"
+	meta := a.site + "/.well-known/oauth-protected-resource/mcp/catalogue"
+	resp, body := a.do(http.MethodPost, "/mcp/catalogue", "", "application/json", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(resp.Header.Get("WWW-Authenticate"), `resource_metadata="`+meta+`"`) {
+		t.Fatalf("NOT BUILT (M2, F3): /mcp/catalogue should answer 401 with resource_metadata=%q; got HTTP %d %q %s", meta, resp.StatusCode, resp.Header.Get("WWW-Authenticate"), body)
+	}
+	resp, body = a.do(http.MethodGet, "/.well-known/oauth-protected-resource/mcp/catalogue", "", "", "")
+	var prm struct {
+		Resource string `json:"resource"`
+	}
+	if err := json.Unmarshal(body, &prm); err != nil || resp.StatusCode != http.StatusOK || prm.Resource != resource {
+		t.Fatalf("NOT BUILT (M2, F3): catalogue resource metadata: HTTP %d %s", resp.StatusCode, body)
+	}
+
+	// carol has no workspace.
+	carol := a.h.signIn("carol")
+	access, _ := a.oauthToken(carol, resource)["access_token"].(string)
+	s := mcpSession(t, resource, access)
+	ctx := context.Background()
+	list, err := s.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, tool := range list.Tools {
+		have[tool.Name] = true
+	}
+	for _, want := range []string{"catalogue_search", "catalogue_server", "catalogue_install"} {
+		if !have[want] {
+			t.Errorf("catalogue tool %s is missing; have %v", want, have)
+		}
+	}
+	if text, failed := callTool(ctx, s, "catalogue_search", map[string]any{"query": "github"}); failed {
+		t.Errorf("catalogue_search failed: %s", text)
+	}
+}
+
+// M1 acceptance gates, kept in the normal test run: a regression on any of
 // these fails the go job and the deploy gate. They moved out of the
-// acceptance-tagged file once they passed on main (handoff rule). M2-M4 gates
+// acceptance-tagged file once they passed on main (handoff rule). M3-M4 gates
 // stay in acceptance_test.go until they pass.
+
 // runtimeRole is the database role that the web, scheduler and worker
 // processes log in as after M1 (handoff 5.1). Migrations create it, and deploy
 // sets its password. Change the name here if the M1 ADR picks another.
