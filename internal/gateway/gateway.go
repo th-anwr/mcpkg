@@ -754,7 +754,9 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 					d = policy.Decision{Reason: reason}
 				} else {
 					var has bool
-					if err := tx.QueryRowContext(ctx, `SELECT mcpkg_member_credential_exists($1, $2, $3)`,
+					// Scoped read, no SECURITY DEFINER helper (R5 prep).
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM member_credentials
+						WHERE workspace_id = $1 AND connection_id = $2 AND principal_id = $3)`,
 						c.workspaceID, conn.id, c.principalID).Scan(&has); err != nil {
 						return err
 					}
@@ -891,25 +893,37 @@ func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refre
 		}
 	} else {
 		// ADR-0010: the broker decrypts and applies the credential; the
-		// plaintext never reaches the gateway.
+		// plaintext never reaches the gateway. ADR-0015/R1: the member row
+		// is read inside the workspace-scoped transaction and handed to the
+		// broker as a snapshot; the broker never reads member_credentials
+		// itself.
 		bc := conn.toBroker()
-		switch {
-		case c.memberCredential:
-			// R6: decided once inside the access-check transaction. The
-			// member row may have gone since; the broker then fails and the
-			// call is refused — there is no fallback to the shared
-			// credential.
-			bc.UseMember = true
-			bc.PrincipalID = c.principalID
-		case c.listing && conn.credentialMode == "per_member":
-			// Discovery only (R7 reworks this): list with the member's own
-			// credential when it exists, else with the shared one for tool
-			// metadata only. Calls never take this path.
-			var has bool
-			if err := g.DB.QueryRowContext(ctx, `SELECT mcpkg_member_credential_exists($1, $2, $3)`,
-				c.workspaceID, conn.id, c.principalID).Scan(&has); err == nil && has {
+		needMember := c.memberCredential || (c.listing && conn.credentialMode == "per_member")
+		if needMember {
+			err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+				return tx.QueryRowContext(ctx, `SELECT kind, header_name, nonce, ciphertext, COALESCE(envelope_version, 'v1'),
+						wrapped_dek, COALESCE(wrap_key_ref, ''), COALESCE(wrap_version, 0), COALESCE(key_version, 0),
+						COALESCE(credential_revision, 1), version
+					FROM member_credentials WHERE workspace_id = $1 AND connection_id = $2 AND principal_id = $3`,
+					c.workspaceID, conn.id, c.principalID).
+					Scan(&bc.Kind, &bc.HeaderName, &bc.Nonce, &bc.Ciphertext, &bc.EnvelopeVersion, &bc.WrappedDEK,
+						&bc.WrapKeyRef, &bc.WrapVersion, &bc.KeyVersion, &bc.Revision, &bc.CredVersion)
+			})
+			switch {
+			case err == nil:
 				bc.UseMember = true
+				bc.MemberLoaded = true
 				bc.PrincipalID = c.principalID
+			case errors.Is(err, sql.ErrNoRows):
+				if c.memberCredential {
+					// R6: the decision was made at access time; the row going
+					// away now fails the call, never a shared fallback.
+					return nil, false, errors.New("gateway: member_connect_required: your credential is gone")
+				}
+				// Discovery without a member credential: the shared credential
+				// lists tool metadata only (R7 reworks this).
+			default:
+				return nil, false, err
 			}
 		}
 		rt, err := g.Broker.Transport(ctx, c.workspaceID, bc, g.HTTP.Transport, u.Host, refused)
