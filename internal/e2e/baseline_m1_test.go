@@ -189,6 +189,7 @@ func (a *webApp) provisionOwnerGateway(who string) (int, string) {
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp.StatusCode, out.PublicID
 }
+
 // runtimeRole is the database role that the web, scheduler and worker
 // processes log in as after M1 (handoff 5.1). Migrations create it, and deploy
 // sets its password. Change the name here if the M1 ADR picks another.

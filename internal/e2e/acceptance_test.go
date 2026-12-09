@@ -106,4 +106,3 @@ func TestM4_MissingMemberCredentialNeverFallsBack(t *testing.T) {
 		t.Error("the provider ran a call for bob with alice's shared credential")
 	}
 }
-
