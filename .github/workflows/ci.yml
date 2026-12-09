@@ -27,8 +27,6 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: gofmt diff (temporary, remove before merge)
-        run: gofmt -d . || true
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...

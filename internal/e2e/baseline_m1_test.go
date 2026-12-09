@@ -73,6 +73,7 @@ func TestM2_CatalogueConnector(t *testing.T) {
 		t.Errorf("catalogue_search failed: %s", text)
 	}
 }
+
 // M1 acceptance gates, kept in the normal test run: a regression on any of
 // these fails the go job and the deploy gate. They moved out of the
 // acceptance-tagged file once they passed on main (handoff rule). M3-M4 gates

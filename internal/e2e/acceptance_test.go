@@ -28,7 +28,6 @@ import (
 // another name, change the test in the same pull request. docs/ACCEPTANCE.md
 // lists every gate.
 
-
 // TestM3_OwnerGatewaySchema: one canonical gateway per owner account, with
 // workspace attachments, in new tables; the legacy gateways table keeps its
 // meaning (handoff 5.3).
