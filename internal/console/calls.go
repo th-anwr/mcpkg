@@ -29,6 +29,9 @@ func (a *API) callRoutes() {
 	ws := "/api/v1/workspaces/{ws}"
 	a.mux.HandleFunc("PUT "+ws+"/connections/{connection}/credential", a.member(a.putCredential))
 	a.mux.HandleFunc("DELETE "+ws+"/connections/{connection}/credential", a.member(a.deleteCredential))
+	a.mux.HandleFunc("PATCH "+ws+"/connections/{connection}", a.member(a.setConnectionMode))
+	a.mux.HandleFunc("PUT "+ws+"/connections/{connection}/member-credential", a.member(a.putMemberCredential))
+	a.mux.HandleFunc("DELETE "+ws+"/connections/{connection}/member-credential", a.member(a.deleteMemberCredential))
 	a.mux.HandleFunc("POST "+ws+"/gateways/{gateway}/tokens", a.member(a.createToken))
 	a.mux.HandleFunc("GET "+ws+"/tokens", a.member(a.listTokens))
 	a.mux.HandleFunc("DELETE "+ws+"/tokens/{token}", a.member(a.revokeToken))
@@ -147,6 +150,154 @@ func (a *API) deleteCredential(w http.ResponseWriter, r *http.Request, acct auth
 			return err
 		}
 		return auditAppend(ctx, tx, acct, m, "connection.credential.delete", map[string]any{"connection_id": cid})
+	})
+	if err != nil {
+		a.respondErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setConnectionMode: PATCH /api/v1/workspaces/{ws}/connections/{connection}
+// {"credential_mode": "shared" | "per_member"} (M4, ADR-0015). Switching to
+// per_member starts refusing members without their own credential; the shared
+// credential stays stored and returns when the mode switches back.
+func (a *API) setConnectionMode(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
+	cid, ok := pathID(r, "connection")
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no such connection")
+		return
+	}
+	var in struct {
+		CredentialMode string `json:"credential_mode"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.CredentialMode != "shared" && in.CredentialMode != "per_member" {
+		writeErr(w, http.StatusBadRequest, "credential_mode must be shared or per_member")
+		return
+	}
+	ctx := r.Context()
+	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
+		if err := a.mayManageConnection(ctx, tx, m, cid); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE connections SET credential_mode = $3, version = version + 1
+			WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, cid, in.CredentialMode); err != nil {
+			return err
+		}
+		return auditAppend(ctx, tx, acct, m, "connection.credential_mode.set",
+			map[string]any{"connection_id": cid, "credential_mode": in.CredentialMode})
+	})
+	if err != nil {
+		a.respondErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// putMemberCredential: PUT /api/v1/workspaces/{ws}/connections/{connection}
+// /member-credential (M4, ADR-0015). The member stores their own provider
+// account. Envelope v2 only: it needs the key service, and it never falls
+// back to the shared credential.
+func (a *API) putMemberCredential(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
+	if a.Broker == nil || a.Broker.Keys == nil {
+		writeErr(w, http.StatusServiceUnavailable, "per-member credentials need the envelope-v2 key service (BROKER_KEY_MASTER, or the managed KMS adapter)")
+		return
+	}
+	cid, ok := pathID(r, "connection")
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no such connection")
+		return
+	}
+	var in struct {
+		Kind       string `json:"kind"`
+		HeaderName string `json:"header_name"`
+		Value      string `json:"value"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Kind == "" {
+		in.Kind = "bearer"
+	}
+	switch in.Kind {
+	case "bearer":
+		in.HeaderName = "Authorization"
+	case "header":
+		if !headerName.MatchString(in.HeaderName) || reservedHeaders[strings.ToLower(in.HeaderName)] {
+			writeErr(w, http.StatusBadRequest, "header_name must be a plain HTTP header name, not a reserved one")
+			return
+		}
+	default:
+		writeErr(w, http.StatusBadRequest, "kind must be bearer or header")
+		return
+	}
+	if in.Value == "" || len(in.Value) > 8192 || strings.ContainsAny(in.Value, "\r\n") {
+		writeErr(w, http.StatusBadRequest, "value must be 1 to 8192 characters on one line")
+		return
+	}
+	ctx := r.Context()
+	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
+		var mode string
+		if err := tx.QueryRowContext(ctx, `SELECT credential_mode FROM connections WHERE workspace_id = $1 AND id = $2`,
+			m.WorkspaceID, cid).Scan(&mode); err != nil {
+			return err
+		}
+		if mode != "per_member" {
+			return apiError{http.StatusConflict, "switch this connection to per_member first"}
+		}
+		var version int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) + 1 FROM member_credentials
+			WHERE workspace_id = $1 AND connection_id = $2 AND principal_id = $3`, m.WorkspaceID, cid, m.PrincipalID).Scan(&version); err != nil {
+			return err
+		}
+		env, err := custody.SealV2(ctx, a.Broker.Keys, []byte(in.Value), custody.BindingV2{
+			WorkspaceID: m.WorkspaceID, ConnectionID: cid, Version: version,
+			Kind: in.Kind, HeaderName: in.HeaderName, Subject: "member:" + strconv.FormatInt(m.PrincipalID, 10),
+			CustodyMode: "managed", KeyVersion: 1, Revision: 1,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO member_credentials
+				(workspace_id, connection_id, principal_id, kind, header_name, key_id, nonce, ciphertext,
+				 envelope_version, wrapped_dek, wrap_key_ref, wrap_version, key_version, credential_revision, version, updated_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'v2', $9, $10, $11, $12, 1, $13, $14)
+			ON CONFLICT (connection_id, principal_id) DO UPDATE SET kind = EXCLUDED.kind, header_name = EXCLUDED.header_name,
+				key_id = EXCLUDED.key_id, nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext,
+				envelope_version = 'v2', wrapped_dek = EXCLUDED.wrapped_dek, wrap_key_ref = EXCLUDED.wrap_key_ref,
+				wrap_version = EXCLUDED.wrap_version, key_version = EXCLUDED.key_version,
+				credential_revision = EXCLUDED.credential_revision, version = EXCLUDED.version, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+			m.WorkspaceID, cid, m.PrincipalID, in.Kind, in.HeaderName, env.WrapKeyRef, env.Nonce, env.Ciphertext,
+			env.WrappedDEK, env.WrapKeyRef, env.WrapVersion, env.KeyVersion, version, m.PrincipalID); err != nil {
+			return err
+		}
+		return auditAppend(ctx, tx, acct, m, "connection.member_credential.set", map[string]any{"connection_id": cid})
+	})
+	if err != nil {
+		a.respondErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteMemberCredential: DELETE .../member-credential. The member's own
+// credential goes; per_member calls then refuse with member_connect_required.
+func (a *API) deleteMemberCredential(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
+	cid, ok := pathID(r, "connection")
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no such connection")
+		return
+	}
+	ctx := r.Context()
+	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM member_credentials
+			WHERE workspace_id = $1 AND connection_id = $2 AND principal_id = $3`, m.WorkspaceID, cid, m.PrincipalID); err != nil {
+			return err
+		}
+		return auditAppend(ctx, tx, acct, m, "connection.member_credential.delete", map[string]any{"connection_id": cid})
 	})
 	if err != nil {
 		a.respondErr(w, err)
