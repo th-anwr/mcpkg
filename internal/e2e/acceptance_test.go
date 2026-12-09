@@ -5,15 +5,10 @@ package e2e
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
-	"sync"
 	"testing"
-
-	"github.com/mcpkg/mcpkg/internal/authn"
 )
 
 // Milestone acceptance gates for M2 to M4 from the rev 1.5 implementation
