@@ -68,19 +68,28 @@ func (s *Server) server() *mcp.Server {
 	srv.AddTool(&mcp.Tool{
 		Name:        "catalogue_search",
 		Description: "Search the mcpkg catalogue of open-source MCP servers. Returns matching names, titles, descriptions and install slugs.",
-		InputSchema: searchArgs{},
+		InputSchema: objectSchema(map[string]any{"query": map[string]any{"type": "string", "description": "Text to search for, e.g. \"github\"."}}),
 	}, s.search)
 	srv.AddTool(&mcp.Tool{
 		Name:        "catalogue_server",
 		Description: "Describe one catalogue entry (name, homepage, repository, description and version).",
-		InputSchema: nameArgs{},
+		InputSchema: objectSchema(map[string]any{"name": map[string]any{"type": "string", "description": "The entry's slug or name."}}),
 	}, s.one)
 	srv.AddTool(&mcp.Tool{
 		Name:        "catalogue_install",
 		Description: "Return the install snippet for one catalogue entry, ready for the listed MCP clients.",
-		InputSchema: nameArgs{},
+		InputSchema: objectSchema(map[string]any{"name": map[string]any{"type": "string", "description": "The entry's slug or name."}}),
 	}, s.install)
 	return srv
+}
+
+// objectSchema wraps properties in a JSON-schema object.
+func objectSchema(properties map[string]any) map[string]any {
+	required := make([]string, 0, len(properties))
+	for k := range properties {
+		required = append(required, k)
+	}
+	return map[string]any{"type": "object", "properties": properties, "required": required}
 }
 
 type searchArgs struct {
