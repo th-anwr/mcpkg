@@ -130,12 +130,6 @@ func (a *API) startOAuth(w http.ResponseWriter, r *http.Request, acct authn.Acco
 		writeErr(w, http.StatusNotFound, "no such connection")
 		return
 	}
-	// R2 follow-up: a per_member connection has no provider-OAuth sign-in
-	// yet; refuse at flow start so nobody gets stuck mid-flow.
-	if err := a.refusePerMemberOAuth(r.Context(), m, cid); err != nil {
-		a.respondErr(w, err)
-		return
-	}
 	var in struct {
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
@@ -147,6 +141,14 @@ func (a *API) startOAuth(w http.ResponseWriter, r *http.Request, acct authn.Acco
 	ctx := r.Context()
 	endpoint, err := a.oauthTarget(ctx, m, cid)
 	if err != nil {
+		a.respondErr(w, err)
+		return
+	}
+	// R2 follow-up: a per_member connection has no provider-OAuth sign-in
+	// yet; refuse at flow start so nobody gets stuck mid-flow. The manage
+	// permission is checked first (above), so a member who can't manage the
+	// connection gets 403, not this 409.
+	if err := a.refusePerMemberOAuth(ctx, m, cid); err != nil {
 		a.respondErr(w, err)
 		return
 	}
@@ -370,6 +372,10 @@ func (a *API) upstreamCallback(w http.ResponseWriter, r *http.Request) {
 	})
 	var ae apiError
 	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusConflict:
+		// Nit: the per_member switch mid-flow gets its own reason instead of
+		// the generic forbidden page.
+		a.back(w, r, ws, "per_member")
 	case errors.As(err, &ae):
 		a.back(w, r, ws, "forbidden")
 	case err != nil:

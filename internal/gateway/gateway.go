@@ -259,6 +259,19 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 		}
 		for _, conn := range conns {
 			ts, err := g.upstreamTools(ctx, caller{workspaceID: wsID, principalID: c.principalID, listing: true}, conn)
+			if errors.Is(err, errNoMemberCredential) {
+				// Nit: the owner sees a connect hint, not a silent skip.
+				name := exposedName(conn.id, "connect_first")
+				if !seen[name] {
+					seen[name] = true
+					tools = append(tools, exposed{tool: &mcp.Tool{
+						Name:        name,
+						Description: describe(conn.name, "Connect your own account to use this connection's tools; the shared account is never used on your behalf."),
+						InputSchema: objectSchema(map[string]any{}),
+					}, handler: g.memberConnectHandler(c, conn)})
+				}
+				continue
+			}
 			if err != nil {
 				continue
 			}
@@ -563,11 +576,39 @@ type memberConn struct {
 	workspaceID, gatewayID, principalID, connID int64
 }
 
+// memberConnectMessage is the shared refusal text for per_member calls by a
+// member without their own credential.
+const memberConnectMessage = "This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."
+
+// memberRefusal decides one call to a hidden per_member tool name and returns
+// the refusal result, shared by the direct-mode middleware and the discovery
+// call_tool handler: an approval-requiring or allowed call gets
+// member_connect_required, a failed access check gets the access-error
+// message, and a denied call is left to the caller's usual unknown-tool
+// answer (handled=false).
+func (g *Gateway) memberRefusal(ctx context.Context, m memberConn, tool string) (*mcp.CallToolResult, bool) {
+	var d policy.Decision
+	err := console.InWorkspace(ctx, g.DB, m.workspaceID, func(tx *sql.Tx) error {
+		var err error
+		d, err = console.DecideCall(ctx, tx, m.workspaceID, m.principalID, m.gatewayID, m.connID, tool, g.Now())
+		return err
+	})
+	if err != nil {
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{
+			Text: "mcpkg couldn't check your access right now, so the call was not sent.",
+		}}}, true
+	}
+	if d.Allowed || d.RequireApproval {
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: memberConnectMessage}}}, true
+	}
+	return nil, false
+}
+
 // memberConnectHandler answers the connect-first entry: the member is told
 // to connect their own account.
 func (g *Gateway) memberConnectHandler(c caller, conn connection) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
+		return errorResult(memberConnectMessage), nil
 	}
 }
 
@@ -585,20 +626,11 @@ func (g *Gateway) directMemberGuard(members []memberConn) mcp.Middleware {
 						if !strings.HasPrefix(cr.Params.Name, prefix) {
 							continue
 						}
-						tool := strings.TrimPrefix(cr.Params.Name, prefix)
-						var d policy.Decision
-						err := console.InWorkspace(ctx, g.DB, m.workspaceID, func(tx *sql.Tx) error {
-							var err error
-							d, err = console.DecideCall(ctx, tx, m.workspaceID, m.principalID, m.gatewayID, m.connID, tool, g.Now())
-							return err
-						})
-						if err == nil && (d.Allowed || d.RequireApproval) {
-							return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{
-								Text: "This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf.",
-							}}}, nil
+						if res, handled := g.memberRefusal(ctx, m, strings.TrimPrefix(cr.Params.Name, prefix)); handled {
+							return res, nil
 						}
-						// Access denied or lookup failed: fall through to the
-						// SDK's unknown-tool error, like any hidden tool.
+						// Denied: fall through to the SDK's unknown-tool error.
+						break
 					}
 				}
 			}
@@ -704,20 +736,10 @@ func (g *Gateway) callHandler(tools []exposed, members []memberConn) mcp.ToolHan
 				if !strings.HasPrefix(in.Name, prefix) {
 					continue
 				}
-				tool := strings.TrimPrefix(in.Name, prefix)
-				var d policy.Decision
-				err := console.InWorkspace(ctx, g.DB, m.workspaceID, func(tx *sql.Tx) error {
-					var err error
-					d, err = console.DecideCall(ctx, tx, m.workspaceID, m.principalID, m.gatewayID, m.connID, tool, g.Now())
-					return err
-				})
-				if err != nil {
-					return errorResult("mcpkg couldn't check your access right now, so the call was not sent."), nil
+				if res, handled := g.memberRefusal(ctx, m, strings.TrimPrefix(in.Name, prefix)); handled {
+					return res, nil
 				}
-				if !d.Allowed || d.RequireApproval {
-					return errorResult("Unknown tool, or one you may not use. Use search_tools to find tools you may call."), nil
-				}
-				return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
+				break // denied: the unknown-tool answer below
 			}
 			return errorResult("Unknown tool, or one you may not use. Use search_tools to find tools you may call."), nil
 		}
@@ -783,6 +805,11 @@ func shorten(s string, n int) string {
 	return s[:n] + "…"
 }
 
+// maxToolCacheEntries caps the tool cache; per-member keys make it grow with
+// members × connections × credential versions (nit: evict expired entries,
+// then clear when still over the cap).
+const maxToolCacheEntries = 4096
+
 // errNoMemberCredential means a per_member listing was asked for a member
 // with no credential of their own: nothing is listed and nothing is cached
 // (R7); the caller shows the connect-first entry instead.
@@ -836,6 +863,19 @@ func (g *Gateway) upstreamTools(ctx context.Context, c caller, conn connection) 
 		params = &mcp.ListToolsParams{Cursor: res.NextCursor}
 	}
 	g.mu.Lock()
+	if len(g.tools) >= maxToolCacheEntries {
+		// Evict expired entries first; if the cache is still oversized (many
+		// live members × connections × versions), clear it outright.
+		cutoff := g.Now().Add(-toolsTTL)
+		for k, v := range g.tools {
+			if v.at.Before(cutoff) {
+				delete(g.tools, k)
+			}
+		}
+		if len(g.tools) >= maxToolCacheEntries {
+			clear(g.tools)
+		}
+	}
 	g.tools[key] = toolsEntry{tools: tools, at: g.Now()}
 	g.mu.Unlock()
 	return tools, nil
