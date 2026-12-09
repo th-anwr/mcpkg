@@ -7,6 +7,21 @@
 	header @https Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	log {
 		output stdout
-		format console
+		# Explicit field allowlist: no request URI (so no query strings, which
+		# carry OAuth codes and states on /auth/{provider}/callback and
+		# /oauth/upstream/callback) and no response headers (so no Location
+		# header, which carries the authorization code on /oauth/authorize).
+		# Gate: TestM1_CaddyKeepsOAuthCodesOutOfLogs (N44).
+		format filter {
+			wrap console
+			fields {
+				request>remote_ip
+				request>method
+				request>host
+				status
+				duration
+				size
+			}
+		}
 	}
 }
