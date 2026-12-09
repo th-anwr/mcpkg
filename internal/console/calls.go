@@ -46,7 +46,7 @@ var reservedHeaders = map[string]bool{
 
 // putCredential stores the secret mcpkg sends to the upstream server for one
 // connection. The value is sealed at once and never returned (§8).
-func (a *API) putCredential(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
+func (a *API) putCredential(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
 	if a.Custody == nil {
 		writeErr(w, http.StatusServiceUnavailable, "credential storage is not configured on this server")
 		return
@@ -115,8 +115,12 @@ func (a *API) putCredential(w http.ResponseWriter, r *http.Request, _ authn.Acco
 			cid, m.WorkspaceID, in.Kind, in.HeaderName, sealed.KeyID, sealed.Nonce, sealed.Ciphertext, version, m.PrincipalID); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE connections SET status = 'ready' WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, cid)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE connections SET status = 'ready' WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, cid); err != nil {
+			return err
+		}
+		// Audit in the same transaction (ADR-0011); the value itself is never recorded.
+		return auditAppend(ctx, tx, acct, m, "connection.credential.set",
+			map[string]any{"connection_id": cid, "kind": in.Kind})
 	})
 	if err != nil {
 		a.respondErr(w, err)
@@ -125,7 +129,7 @@ func (a *API) putCredential(w http.ResponseWriter, r *http.Request, _ authn.Acco
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *API) deleteCredential(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
+func (a *API) deleteCredential(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
 	cid, ok := pathID(r, "connection")
 	if !ok {
 		writeErr(w, http.StatusNotFound, "no such connection")
@@ -139,8 +143,10 @@ func (a *API) deleteCredential(w http.ResponseWriter, r *http.Request, _ authn.A
 		if _, err := tx.ExecContext(ctx, `DELETE FROM connection_credentials WHERE workspace_id = $1 AND connection_id = $2`, m.WorkspaceID, cid); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE connections SET status = 'pending' WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, cid)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE connections SET status = 'pending' WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, cid); err != nil {
+			return err
+		}
+		return auditAppend(ctx, tx, acct, m, "connection.credential.delete", map[string]any{"connection_id": cid})
 	})
 	if err != nil {
 		a.respondErr(w, err)

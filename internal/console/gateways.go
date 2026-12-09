@@ -488,7 +488,7 @@ func (a *API) selectConnection(add bool) memberHandler {
 	}
 }
 
-func (a *API) createGrant(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
+func (a *API) createGrant(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
 	if !isManager(m) {
 		writeErr(w, http.StatusForbidden, "only owners and admins manage access")
 		return
@@ -539,7 +539,13 @@ func (a *API) createGrant(w http.ResponseWriter, r *http.Request, _ authn.Accoun
 			in.Tool, in.RequireApproval, in.ExpiresAt, m.PrincipalID).Scan(&id); err != nil {
 			return err
 		}
-		return bumpEpoch(ctx, tx, m.WorkspaceID)
+		if err := bumpEpoch(ctx, tx, m.WorkspaceID); err != nil {
+			return err
+		}
+		// Audit in the same transaction (ADR-0011).
+		return auditAppend(ctx, tx, acct, m, "grant.create", map[string]any{
+			"grant_id": id, "effect": in.Effect, "principal_id": in.PrincipalID, "group_id": in.GroupID,
+			"gateway_id": in.GatewayID, "connection_id": in.ConnectionID, "tool": in.Tool})
 	})
 	if err != nil {
 		a.respondErr(w, err)
@@ -548,7 +554,7 @@ func (a *API) createGrant(w http.ResponseWriter, r *http.Request, _ authn.Accoun
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
-func (a *API) deleteGrant(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
+func (a *API) deleteGrant(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
 	if !isManager(m) {
 		writeErr(w, http.StatusForbidden, "only owners and admins manage access")
 		return
@@ -567,7 +573,11 @@ func (a *API) deleteGrant(w http.ResponseWriter, r *http.Request, _ authn.Accoun
 		if n, _ := res.RowsAffected(); n == 0 {
 			return apiError{http.StatusNotFound, "no such grant"}
 		}
-		return bumpEpoch(ctx, tx, m.WorkspaceID)
+		if err := bumpEpoch(ctx, tx, m.WorkspaceID); err != nil {
+			return err
+		}
+		// Audit in the same transaction (ADR-0011).
+		return auditAppend(ctx, tx, acct, m, "grant.delete", map[string]any{"grant_id": id})
 	})
 	if err != nil {
 		a.respondErr(w, err)

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mcpkg/mcpkg/internal/audit"
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/custody"
 	"github.com/mcpkg/mcpkg/internal/plan"
@@ -178,6 +179,17 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// auditAppend records one member action (ADR-0011) inside the caller's
+// transaction. The payload carries allowlisted metadata only — never tokens,
+// secrets, scripts, tool arguments or results.
+func auditAppend(ctx context.Context, q audit.Executor, acct authn.Account, m Member, action string, payload map[string]any) error {
+	_, err := audit.Append(ctx, q, audit.Event{
+		ActorKind: "account", ActorID: acct.ID, AccountID: acct.ID,
+		WorkspaceID: m.WorkspaceID, Action: action, Payload: payload,
+	})
+	return err
 }
 
 // sameOrigin is true when the Origin (or, failing that, the Referer) header

@@ -507,7 +507,7 @@ func (a *API) leave(w http.ResponseWriter, r *http.Request, _ authn.Account, m M
 
 // removeMember: DELETE /api/v1/workspaces/{ws}/members/{principal}. Owners
 // remove anyone but themselves; admins remove members and auditors.
-func (a *API) removeMember(w http.ResponseWriter, r *http.Request, _ authn.Account, m Member) {
+func (a *API) removeMember(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
 	if !isManager(m) {
 		writeErr(w, http.StatusForbidden, "only owners and admins remove people")
 		return
@@ -536,7 +536,11 @@ func (a *API) removeMember(w http.ResponseWriter, r *http.Request, _ authn.Accou
 		case role == "admin" && m.Role != "owner":
 			return apiError{http.StatusForbidden, "only the owner removes admins"}
 		}
-		return removePrincipal(ctx, tx, m.WorkspaceID, pid)
+		if err := removePrincipal(ctx, tx, m.WorkspaceID, pid); err != nil {
+			return err
+		}
+		// Audit in the same transaction (ADR-0011).
+		return auditAppend(ctx, tx, acct, m, "member.remove", map[string]any{"principal_id": pid, "role": role})
 	})
 	if err != nil {
 		a.respondErr(w, err)

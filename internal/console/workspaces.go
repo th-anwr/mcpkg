@@ -124,6 +124,12 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request, acct authn
 		a.fail(w, err)
 		return
 	}
+	// Audit in the same transaction (ADR-0011).
+	if err := auditAppend(ctx, tx, acct, Member{WorkspaceID: wsID}, "workspace.create",
+		map[string]any{"public_id": pub}); err != nil {
+		a.fail(w, err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		a.fail(w, err)
 		return
@@ -433,6 +439,11 @@ func (a *API) accept(w http.ResponseWriter, r *http.Request, acct authn.Account,
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE workspaces SET policy_epoch = policy_epoch + 1 WHERE id = $1`, wsID); err != nil {
+			return err
+		}
+		// Audit in the same transaction (ADR-0011).
+		if err := auditAppend(ctx, tx, acct, Member{WorkspaceID: wsID}, "invite.accept",
+			map[string]any{"invitation_id": invID, "role": role, "principal_id": pid}); err != nil {
 			return err
 		}
 		return nil
