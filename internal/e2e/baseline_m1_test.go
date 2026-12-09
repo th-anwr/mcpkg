@@ -190,6 +190,85 @@ func (a *webApp) provisionOwnerGateway(who string) (int, string) {
 	return resp.StatusCode, out.PublicID
 }
 
+// TestM4_CredentialModeSchema: account selection (shared or per_member) is a
+// checked column with a shared default, and member credentials live in their
+// own tenant table keyed by connection and member (handoff 5.2).
+func TestM4_CredentialModeSchema(t *testing.T) {
+	conn := testDB(t)
+	ctx := context.Background()
+	var def sql.NullString
+	err := conn.QueryRowContext(ctx, `SELECT column_default FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'connections' AND column_name = 'credential_mode'`).Scan(&def)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("NOT BUILT (M4, handoff 5.2): connections.credential_mode is missing")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(def.String, "'shared'") {
+		t.Errorf("connections.credential_mode defaults to %q; want 'shared', so existing rows keep their shared credential", def.String)
+	}
+	var check string
+	if err := conn.QueryRowContext(ctx, `SELECT coalesce(string_agg(pg_get_constraintdef(oid), ' '), '') FROM pg_constraint
+		WHERE conrelid = 'public.connections'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%credential_mode%'`).Scan(&check); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(check, "'shared'") || !strings.Contains(check, "'per_member'") {
+		t.Errorf("connections.credential_mode check is %q; want shared and per_member only", check)
+	}
+
+	if !tableExists(t, conn, "member_credentials") {
+		t.Fatal("NOT BUILT (M4, handoff 5.2): there is no member_credentials table")
+	}
+	if !hasUniqueOn(t, conn, "member_credentials", "connection_id,principal_id") {
+		t.Error("member_credentials needs a key on (connection_id, principal_id)")
+	}
+	var rls bool
+	var policies, fks int
+	if err := conn.QueryRowContext(ctx, `SELECT c.relrowsecurity,
+		(SELECT count(*) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = 'member_credentials'),
+		(SELECT count(*) FROM pg_constraint f WHERE f.conrelid = c.oid AND f.contype = 'f' AND cardinality(f.conkey) = 2
+			AND f.confrelid IN ('public.connections'::regclass, 'public.principals'::regclass))
+		FROM pg_class c WHERE c.oid = 'public.member_credentials'::regclass`).Scan(&rls, &policies, &fks); err != nil {
+		t.Fatal(err)
+	}
+	if !rls || policies == 0 {
+		t.Errorf("member_credentials: row-level security %v with %d policies; want it on, with a tenant policy", rls, policies)
+	}
+	if fks < 2 {
+		t.Errorf("member_credentials has %d composite foreign keys to connections and principals; want (workspace_id, connection_id) and (workspace_id, principal_id)", fks)
+	}
+}
+
+// TestM4_MissingMemberCredentialNeverFallsBack: in per_member mode a member
+// without their own credential is told to connect it, and the provider never
+// sees the shared credential on their behalf (handoff 2 and 5.2).
+func TestM4_MissingMemberCredentialNeverFallsBack(t *testing.T) {
+	up := newSecretUpstream(t, "shared-secret")
+	w := newWorld(t, up)
+	conn := w.connection("team", "workspace", w.aliceID, up.srv.URL)
+	w.setCredential(w.alice, conn, "shared-secret")
+	gw := w.gateway(w.alice, "Team", "shared", conn)
+	w.grant(fmt.Sprintf(`{"principal_id":%d,"gateway_id":%d}`, w.bobID, gw))
+	w.grant(fmt.Sprintf(`{"principal_id":%d,"connection_id":%d}`, w.bobID, conn))
+	if _, err := w.h.store.DB.ExecContext(w.ctx, `UPDATE connections SET credential_mode = 'per_member', version = version + 1 WHERE id = $1`, conn); err != nil {
+		t.Fatalf("NOT BUILT (M4, handoff 5.2): can't set credential_mode: %v", err)
+	}
+	token, endpoint := w.token(w.bob, gw)
+	s := w.session(endpoint, token)
+	before := up.calls.Load()
+	text, failed := callTool(w.ctx, s, fmt.Sprintf("c%d__echo", conn), map[string]any{"text": "x"})
+	if !failed {
+		t.Errorf("bob's call ran with the shared credential: %s", text)
+	}
+	if !strings.Contains(text, "member_connect_required") {
+		t.Errorf("bob should be told to connect his own account (member_connect_required); got %q", text)
+	}
+	if up.calls.Load() != before {
+		t.Error("the provider ran a call for bob with alice's shared credential")
+	}
+}
+
 // runtimeRole is the database role that the web, scheduler and worker
 // processes log in as after M1 (handoff 5.1). Migrations create it, and deploy
 // sets its password. Change the name here if the M1 ADR picks another.

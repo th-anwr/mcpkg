@@ -213,7 +213,7 @@ jobs:
           go test -tags acceptance ./internal/e2e ./internal/egress -run "^(TestM[0-9]_.*|$BASELINE)\$" -v -count=1 | tee acceptance.log
         env:
           TEST_DATABASE_URL: postgres://mcpkg:mcpkg@localhost:5432/mcpkg_test?sslmode=disable
-          BASELINE: TestSecretCanaryNeverLeaves|TestPersonalConnectionStaysWithItsOwner|TestRemovedMemberLosesGatewayAccess|TestEveryPageSendsSecurityHeaders|TestClientRefusesRedirectToPrivate|TestM1_[A-Za-z0-9_]+|TestAuditCommitsWithTheChange|TestBrokerV2Boundary|TestM2_CatalogueConnector|TestM3_[A-Za-z0-9_]+
+          BASELINE: TestSecretCanaryNeverLeaves|TestPersonalConnectionStaysWithItsOwner|TestRemovedMemberLosesGatewayAccess|TestEveryPageSendsSecurityHeaders|TestClientRefusesRedirectToPrivate|TestM1_[A-Za-z0-9_]+|TestAuditCommitsWithTheChange|TestBrokerV2Boundary|TestM2_CatalogueConnector|TestM[0-9]_[A-Za-z0-9_]++
       - name: summary
         if: always()
         run: |
