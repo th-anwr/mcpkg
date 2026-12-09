@@ -66,6 +66,10 @@ fi
 cd "$APP_DIR"
 [ -f .env ] || { echo "!! $APP_DIR/.env is missing: push.sh copies it, or create it with scripts/make-env.sh" >&2; exit 1; }
 chmod 600 .env
+# H1: .env.owner is core-only. A stray copy on a worker is deleted.
+if [ "$ROLE" = "worker" ]; then
+  rm -f .env.owner
+fi
 
 imds() { # imds <path>: EC2 instance metadata (IMDSv2); empty off AWS
   local token
@@ -83,6 +87,14 @@ if [ "$ROLE" = "core" ] && ! grep -qE '^DB_BIND=' .env; then
 fi
 
 COMPOSE="docker compose -f deploy/docker-compose.yml --env-file .env"
+# H1: the owner's database credentials live in .env.owner, passed on the
+# core's compose command line only — never to workers, and never as a
+# required file. Optional during the roll-out (until .env stops carrying
+# POSTGRES_PASSWORD/MIGRATOR_DATABASE_URL); once present it stays 600.
+if [ "$ROLE" = "core" ] && [ -f .env.owner ]; then
+  chmod 600 .env.owner
+  COMPOSE="$COMPOSE --env-file .env.owner"
+fi
 envget() { grep -E "^$1=" .env | tail -1 | cut -d= -f2- || true; }
 HEAVY=0; { [ "$ROLE" = "worker" ] || [ "$HEAVY_ON_CORE" = "1" ]; } && HEAVY=1
 if [ -n "$(envget MCPKG_IMAGE)" ]; then

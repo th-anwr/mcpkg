@@ -346,7 +346,7 @@ The runner image has Python 3.11.2 (`uv 0.5.11`, Node `v22.23.4`). Packages that
 
 ```
 × No solution found when resolving dependencies:
-╰─▶ Because the current Python version (3.11.2) does not satisfy Python>=3.12 and basic-memory==1.0.0
+â•°â”€â–¶ Because the current Python version (3.11.2) does not satisfy Python>=3.12 and basic-memory==1.0.0
     depends on Python>=3.12, we can conclude that basic-memory==1.0.0 cannot be used.
 ```
 
@@ -361,7 +361,7 @@ The runner image has Python 3.11.2 (`uv 0.5.11`, Node `v22.23.4`). Packages that
 **Caught in CI before release.** The first version never retried: uv wraps its message across lines, so the text did not match.
 
 ```
-╰─▶ Because the current Python version (3.11.2) does not satisfy
+â•°â”€â–¶ Because the current Python version (3.11.2) does not satisfy
     Python>=3.12 and django==6.0 depends on Python>=3.12, we can conclude
 ```
 
@@ -922,7 +922,7 @@ The first full pass ended around 12:00Z on 2026-12-02. Of the 25,861 tools that 
 
 Separately, 1,432 security scans died on 2026-11-11 with "no space left on device" (N28) and were never retried, and 355 smoke results predate the 2026-11-24 fixes.
 
-**Fix (branch `fix/checker-retries`).** When a Python server fails with one of the mcp 2.x errors, the smoke test installs it again with `mcp<2`. If it then starts, the result records the pin and the install commands use `uvx --with 'mcp<2' …`, with a warning saying why. Remote checks to one site (the last two labels of the host) are spaced 5 s apart on each worker. A 429 pauses that site for 2 minutes and puts the check back in the queue without using an attempt, up to 3 times; after that the tool is marked "skipped" ("the host kept rate-limiting our checks"), not "broken". Once the fix is released, the affected jobs are queued again.
+**Fix (branch `fix/checker-retries`).** When a Python server fails with one of the mcp 2.x errors, the smoke test installs it again with `mcp<2`. If it then starts, the result records the pin and the install commands use `uvx --with 'mcp<2' ”¦`, with a warning saying why. Remote checks to one site (the last two labels of the host) are spaced 5 s apart on each worker. A 429 pauses that site for 2 minutes and puts the check back in the queue without using an attempt, up to 3 times; after that the tool is marked "skipped" ("the host kept rate-limiting our checks"), not "broken". Once the fix is released, the affected jobs are queued again.
 
 ### N42: one server's smoke check held every smoke slot of both workers for six hours (2026-12-03)
 
@@ -982,6 +982,7 @@ Still open: copy each dump off AWS (the 2026-11-11 suspension notes already ask 
 The log stays on the core as Docker's log (3 files of 20 MB, N43).
 
 The risk is low. Codes are single-use, expire in 10 minutes, and need the PKCE verifier or a client secret to redeem. But reading the log during that window is enough to race the client, and handoff rev 1.5 section 3 requires these values to stay out of logs. Not patched (reviewer role). The fix belongs to M1: filter `request>uri` and `resp_headers>Location`, or skip those paths. `TestM1_CaddyKeepsOAuthCodesOutOfLogs` (`docs/ACCEPTANCE.md`) fails until it is fixed. Afterwards, check on staging that the log has no `code=`.
+
 ### N46 (Medium): external alerts and restore drill now exist (M1, ADR-0012)
 
 `scripts/alerts.sh` sends one message per alert transition to the
@@ -1004,28 +1005,41 @@ the RPO/RTO times here.
 Runbook: on a red alert, contain first (stop workers, free disk, rotate
 credentials per the alert name), then record the recovery in this file.
 
-### N45 (Medium): the restricted runtime role needs its password and two database URLs on deploy (M1, ADR-0009)
+### N45 (Medium): the restricted runtime role needs its password and two database URLs on deploy (M1, ADR-0009; H1)
 
 Migration 013 creates `mcpkg_app` (`NOLOGIN`, no password) and revokes `CREATE`
-on schema `public` from `PUBLIC`. Before deploying a release that includes it,
-on the core box (as the `mcpkg` owner):
+on schema `public` from `PUBLIC`. Since H1, the owner's database credentials
+live in `.env.owner` on the core only, and app services and workers get only
+`DATABASE_URL=postgres://mcpkg_app:…`. Roll out in this exact order:
 
-```
-sudo docker compose -f /opt/mcpkg/deploy/docker-compose.yml exec -T db \
-  psql -U mcpkg -c "ALTER ROLE mcpkg_app LOGIN PASSWORD '<generated>'"
-```
+1. **Deploy with the current `.env`.** Nothing changes yet; migration 013
+   creates the role without a password.
+2. **Set the `mcpkg_app` password** on the core box, without putting it on
+   the command line or in shell history:
+   ```
+   sudo docker compose -f /opt/mcpkg/deploy/docker-compose.yml exec -T db \
+     psql -U mcpkg -c "\password mcpkg_app"
+   ```
+   and paste the generated password when prompted.
+3. **Move the owner URL into `.env.owner`** (from `.env.owner.example`):
+   ```
+   cp /opt/mcpkg/.env.owner.example /opt/mcpkg/.env.owner
+   chmod 600 /opt/mcpkg/.env.owner
+   # fill POSTGRES_PASSWORD and MIGRATOR_DATABASE_URL
+   ```
+4. **Switch `.env`'s `DATABASE_URL` to `mcpkg_app`** and delete
+   `POSTGRES_PASSWORD` and `MIGRATOR_DATABASE_URL` from `.env`.
+5. **Restart web and the scheduler** on the core (`push.sh core`, or
+   `docker compose … up -d`).
+6. **Update each worker** (`push.sh worker <ip>`); workers load `.env` only.
 
-Then set both URLs in `.env` (workers get the same two, with the core's
-private IP as host):
+After every deploy, `push.sh` runs the leak check on the core (`web`) and on
+each worker (`worker-heavy`) with the same compose arguments bootstrap uses,
+and fails when the owner credentials are found — or when the container's
+environment can't be read at all. Until the core has `.env.owner` (roll-out
+step 1), the check only warns. Workers must never receive `.env.owner`;
+`push.sh` copies it only in the `core` role.
 
-```
-DATABASE_URL=postgres://mcpkg_app:<app-password>@db:5432/mcpkg?sslmode=disable
-MIGRATOR_DATABASE_URL=postgres://mcpkg:<owner-password>@db:5432/mcpkg?sslmode=disable
-```
-
-`push.sh` rewrites only the `DATABASE_URL` host on workers; also rewrite
-`MIGRATOR_DATABASE_URL` there if heavy workers ever run migrations (they do
-not today). If `MIGRATOR_DATABASE_URL` is left unset the migrate step keeps
-using `DATABASE_URL`, which would fail once that points at `mcpkg_app`, so
-the compose file defaults the migrate service to `MIGRATOR_DATABASE_URL` and
-falls back to `DATABASE_URL` only for local development.
+Local development keeps one role for both jobs: leave `MIGRATOR_DATABASE_URL`
+unset (the migrate step defaults to `DATABASE_URL`) and keep
+`POSTGRES_PASSWORD` in `.env`; no `.env.owner` file is needed.
