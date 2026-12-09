@@ -54,6 +54,9 @@ Status is against `main` at `0b09a7d` (release v0.1.20).
 | `TestM1_AccessTokensLastFifteenMinutes` | MCP access tokens last at most 900 seconds. | 5.2, S5 | Not built: they last 3600 seconds |
 | `TestM1_RateLimitsOnPublicEndpoints` | One address gets HTTP 429 within 300 requests to `/api/search` and within 120 to `/auth/github/start`. | 6, S4 | Not built |
 | `TestM1_CaddyKeepsOAuthCodesOutOfLogs` | The Caddy config keeps callback query strings and `Location` headers (which carry codes and states) out of the access log. | 3, credential ingress | Not built (N44) |
+| `TestM1_KMSEnvelopeAndBroker` | `connection_credentials` carries the envelope-v2 storage contract (ADR-0010): `envelope_version` defaulting to `v1`, `wrapped_dek`, `wrap_key_ref`, `wrap_version`, `key_version`, `credential_revision`. Crypto and the broker boundary ship with the implementation. | 7.2/7.8/7.12 | Not built |
+| `TestM1_DurableAuditAndOutbox` | `audit_events` and `outbox` exist (ADR-0011); the runtime role can append audit rows but never UPDATE/DELETE them. Emitters and transactional commits ship with the implementation. | 11/14, S7 | Not built |
+| `TestM1_AlertsAndTestedRestore` | `scripts/alerts.sh`, `scripts/backup.sh` and `scripts/restore-drill.sh` exist with the required external destination and failure classes (ADR-0012); delivery and restore drills are owner-run. | 12, S10/S11 | Not built |
 | `TestM2_CatalogueConnector` | `/mcp/catalogue` answers 401 with its resource metadata. A person with no workspace can authorize it. It lists `catalogue_search`, `catalogue_server` and `catalogue_install`, and search works. | 7, F3 | Not built |
 | `TestM3_OwnerGatewaySchema` | `owner_gateways` is unique on `owner_account_id`, and `gateway_workspaces` on `(owner_gateway_id, workspace_id)`. `owner_gateway_connections` exists. The legacy `gateways` table gets no unique owner constraint. | 5.3 | Not built |
 | `TestM3_OwnerGatewayEndpoint` | Two racing `POST /api/v1/me/owner-gateway` calls give one gateway. `/mcp/owner/{public_id}` is its own OAuth resource. A legacy gateway token is refused there. | 5.3, 7 | Not built |
@@ -75,7 +78,7 @@ Status is against `main` at `0b09a7d` (release v0.1.20).
 
 Add these gates when an ADR fixes each interface:
 
-- **M1:** durable audit and outbox; KMS envelope migration and rewrap; a broker that the web role can't bypass to decrypt; tool-drift gating for shared writes; external alerts; a tested backup restore.
+- **M1:** KMS envelope migration and rewrap; a broker that the web role can't bypass to decrypt; tool-drift gating for shared writes (gates for the first two are added by ADR-0010/ADR-0011; tool-drift gating still needs its ADR and gate).
 - **M2:** SES invites; Stripe webhooks (signature over raw bytes, dedupe, unordered events).
 - **M3:** five workspaces and several clients share one URL; per-client consent; a caller invited only to workspace 2 can't list or use the others.
 - **M4:** member OAuth and refresh; owner-unlocked custody; Alice can't unlock Bob's vault; locks after expiry and restart.

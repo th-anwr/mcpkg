@@ -511,6 +511,91 @@ func TestM1_AppRunsAsRuntimeRole(t *testing.T) {
 	}
 }
 
+// --- M1 remainder: ADR-0010/0011/0012 gates (failing until built) -----------
+
+func columnExists(t *testing.T, conn *sql.DB, table, column string) bool {
+	t.Helper()
+	var ok bool
+	if err := conn.QueryRowContext(context.Background(), `SELECT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2)`, table, column).Scan(&ok); err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// TestM1_KMSEnvelopeAndBroker: the storage contract of ADR-0010. The v2
+// crypto behavior, wrap contexts and the no-fallback rule are covered by the
+// custody/broker unit tests that ship with the implementation.
+func TestM1_KMSEnvelopeAndBroker(t *testing.T) {
+	conn := testDB(t)
+	ctx := context.Background()
+	var def sql.NullString
+	err := conn.QueryRowContext(ctx, `SELECT column_default FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'connection_credentials' AND column_name = 'envelope_version'`).Scan(&def)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("NOT BUILT (M1, ADR-0010): connection_credentials has no envelope_version column, so credentials still open only under the single server key")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(def.String, "'v1'") {
+		t.Errorf("envelope_version defaults to %q; want 'v1' so legacy rows keep their exact format", def.String)
+	}
+	for _, col := range []string{"wrapped_dek", "wrap_key_ref", "wrap_version", "key_version", "credential_revision"} {
+		if !columnExists(t, conn, "connection_credentials", col) {
+			t.Errorf("NOT BUILT (M1, ADR-0010): connection_credentials.%s is missing", col)
+		}
+	}
+}
+
+// TestM1_DurableAuditAndOutbox: the ADR-0011 storage and append contract.
+func TestM1_DurableAuditAndOutbox(t *testing.T) {
+	conn := testDB(t)
+	ctx := context.Background()
+	var roleExists bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcpkg_app')`).Scan(&roleExists); err != nil {
+		t.Fatal(err)
+	}
+	if !roleExists {
+		t.Fatal("NOT BUILT (M1, ADR-0011): the mcpkg_app role is missing (depends on ADR-0009, merge that PR first)")
+	}
+	for _, tbl := range []string{"audit_events", "outbox"} {
+		if !tableExists(t, conn, tbl) {
+			t.Fatalf("NOT BUILT (M1, ADR-0011): there is no %s table", tbl)
+		}
+	}
+	var canUpdate, canDelete bool
+	if err := conn.QueryRowContext(ctx, `SELECT has_table_privilege('mcpkg_app', 'audit_events', 'UPDATE'),
+		has_table_privilege('mcpkg_app', 'audit_events', 'DELETE')`).Scan(&canUpdate, &canDelete); err != nil {
+		t.Fatal(err)
+	}
+	if canUpdate || canDelete {
+		t.Errorf("mcpkg_app can modify audit_events; audit rows must be append-only for the runtime role (ADR-0011)")
+	}
+}
+
+// TestM1_AlertsAndTestedRestore: the ADR-0012 operations scripts exist and
+// cover the required failure classes. Delivery and restore drills themselves
+// are owner-run runbook exercises; CI can only check the scripts.
+func TestM1_AlertsAndTestedRestore(t *testing.T) {
+	b, err := os.ReadFile("../../scripts/alerts.sh")
+	if err != nil {
+		t.Fatalf("NOT BUILT (M1, ADR-0012): scripts/alerts.sh is missing")
+	}
+	for _, want := range []string{"ALERT_URL", "healthz", "disk", "backup"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("scripts/alerts.sh must cover %q (external destination, reachability, disk and backup age)", want)
+		}
+	}
+	if _, err := os.ReadFile("../../scripts/restore-drill.sh"); err != nil {
+		t.Errorf("NOT BUILT (M1, ADR-0012): scripts/restore-drill.sh is missing")
+	}
+	if _, err := os.ReadFile("../../scripts/backup.sh"); err != nil {
+		t.Errorf("NOT BUILT (M1, ADR-0012): scripts/backup.sh is missing")
+	}
+}
+
 // hiddenInput matches the consent page's hidden form fields.
 var hiddenInput = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value="([^"]*)">`)
 
