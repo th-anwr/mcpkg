@@ -383,12 +383,6 @@ var hiddenInput = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value=
 
 // oauthToken runs the MCP OAuth flow (ADR-0005) through the real consent page
 // for who and resource, and returns the token endpoint's JSON answer.
-
-// hiddenInput matches the consent page's hidden form fields.
-var hiddenInput = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value="([^"]*)">`)
-
-// oauthToken runs the MCP OAuth flow (ADR-0005) through the real consent page
-// for who and resource, and returns the token endpoint's JSON answer.
 func (a *webApp) oauthToken(who, resource string) map[string]any {
 	t := a.t
 	t.Helper()
