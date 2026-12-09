@@ -744,17 +744,25 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			}
 			// ADR-0015: a per_member connection never falls back to the shared
 			// credential. A member without their own credential is refused here,
-			// before any upstream effect.
+			// before any upstream effect. R2: provider OAuth connections have no
+			// per-member sign-in yet, so per_member OAuth calls are refused
+			// outright — the shared OAuth token is never sent on their behalf.
 			if state == "admitted" && conn.credentialMode == "per_member" {
-				var has bool
-				if err := tx.QueryRowContext(ctx, `SELECT mcpkg_member_credential_exists($1, $2, $3)`,
-					c.workspaceID, conn.id, c.principalID).Scan(&has); err != nil {
-					return err
-				}
-				if !has {
+				if conn.kind == upstream.Kind {
 					reason = "member_connect_required"
 					state = "denied"
 					d = policy.Decision{Reason: reason}
+				} else {
+					var has bool
+					if err := tx.QueryRowContext(ctx, `SELECT mcpkg_member_credential_exists($1, $2, $3)`,
+						c.workspaceID, conn.id, c.principalID).Scan(&has); err != nil {
+						return err
+					}
+					if !has {
+						reason = "member_connect_required"
+						state = "denied"
+						d = policy.Decision{Reason: reason}
+					}
 				}
 			}
 			// Durable audit + outbox in the same transaction as the admission
@@ -865,6 +873,11 @@ func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refre
 	refused := new(atomic.Bool)
 	var hc *http.Client
 	if conn.kind == upstream.Kind {
+		// R2: per_member OAuth sign-in doesn't exist yet. Fail closed: the
+		// shared OAuth token is never used for a per_member call.
+		if conn.credentialMode == "per_member" {
+			return nil, false, errors.New("gateway: per-member OAuth sign-in is not built yet (member_connect_required)")
+		}
 		// OAuth provider tokens still live on the upstream path (tracked
 		// follow-up in the PR); everything else goes through the broker.
 		header, value, err := g.credential(ctx, c, conn, refresh)
