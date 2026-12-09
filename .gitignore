@@ -2,6 +2,9 @@ bin/
 backups/
 logs/
 .env
+# Owner database credentials (H1): core box only. deploy/aws/push.sh ships
+# every file git doesn't ignore to every box, workers included.
+.env.owner
 *.test
 /tmp/
 

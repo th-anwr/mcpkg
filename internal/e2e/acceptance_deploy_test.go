@@ -9,6 +9,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,7 +92,9 @@ func composeEnvs(t *testing.T, files map[string]string, envFiles ...string) (map
 //   - the core before the roll-out, with the owner credentials still in .env;
 //   - the core after the roll-out, with them in .env.owner.
 //
-// And .env.example, the template for every box's .env, carries none.
+// And .env.example, the template for every box's .env, carries none, and git
+// ignores .env.owner: deploy/aws/push.sh ships every file git doesn't ignore
+// to every box, and the repository is public.
 func TestM1_OwnerCredentialsOnlyReachDbAndMigrate(t *testing.T) {
 	leaks := func(t *testing.T, envs map[string]map[string]*string) {
 		t.Helper()
@@ -154,6 +157,26 @@ func TestM1_OwnerCredentialsOnlyReachDbAndMigrate(t *testing.T) {
 					t.Errorf("NOT BUILT (M1, H1): .env.example, the template for every box's .env, sets %s", k)
 				}
 			}
+		}
+	})
+
+	t.Run(".env.owner stays out of git", func(t *testing.T) {
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Skip("git isn't installed")
+		}
+		// Only the repository's own ignore rules count, not this machine's.
+		home := t.TempDir()
+		cmd := exec.Command(git, "check-ignore", "-q", ".env.owner")
+		cmd.Dir = filepath.Join("..", "..")
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "GIT_CONFIG_NOSYSTEM=1"}
+		var exit *exec.ExitError
+		switch err := cmd.Run(); {
+		case err == nil:
+		case errors.As(err, &exit) && exit.ExitCode() == 1:
+			t.Errorf("NOT BUILT (M1, H1): git doesn't ignore .env.owner, so push.sh ships it to every box, workers included, and it can be committed to the public repository")
+		default:
+			t.Fatalf("git check-ignore .env.owner: %v", err)
 		}
 	})
 }
