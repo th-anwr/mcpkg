@@ -60,8 +60,10 @@ func TestMemberCredentialUsedWhenPresent(t *testing.T) {
 
 	pool := x509.NewCertPool()
 	pool.AddCert(up.srv.Certificate())
-	g := gateway.New(conn, nil, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}), quietLog())
-	g.Broker = broker.New(conn, sw, nil, quietLog())
+	// Legacy key from the world (v1 shared credential) plus the software key
+	// service for bob's v2 member credential.
+	g := gateway.New(conn, w.h.api.Custody, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}), quietLog())
+	g.Broker = broker.New(conn, sw, w.h.api.Custody, quietLog())
 	mux := http.NewServeMux()
 	mux.Handle("/mcp/{gateway}", g.Handler())
 	srv := httptest.NewServer(mux)
