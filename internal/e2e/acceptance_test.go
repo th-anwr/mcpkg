@@ -107,25 +107,3 @@ func TestM4_MissingMemberCredentialNeverFallsBack(t *testing.T) {
 	}
 }
 
-// provisionOwnerGateway asks for who's owner gateway and returns the HTTP
-// status and the gateway's public id. It runs in goroutines, so it reports a
-// failed request as status 0 instead of stopping the test.
-func (a *webApp) provisionOwnerGateway(who string) (int, string) {
-	r, err := http.NewRequest(http.MethodPost, a.site+"/api/v1/me/owner-gateway", strings.NewReader(`{}`))
-	if err != nil {
-		return 0, ""
-	}
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Origin", a.site)
-	r.AddCookie(&http.Cookie{Name: authn.SessionCookie, Value: who})
-	resp, err := http.DefaultClient.Do(r)
-	if err != nil {
-		return 0, ""
-	}
-	defer resp.Body.Close()
-	var out struct {
-		PublicID string `json:"public_id"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
-	return resp.StatusCode, out.PublicID
-}
