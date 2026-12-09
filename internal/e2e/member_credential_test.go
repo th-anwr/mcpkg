@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,8 +63,15 @@ func TestMemberCredentialUsedWhenPresent(t *testing.T) {
 	pool.AddCert(up.srv.Certificate())
 	// Legacy key from the world (v1 shared credential) plus the software key
 	// service for bob's v2 member credential.
-	g := gateway.New(conn, w.h.api.Custody, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}), quietLog())
-	g.Broker = broker.New(conn, sw, w.h.api.Custody, quietLog())
+	logs := &syncBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	g := gateway.New(conn, w.h.api.Custody, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}), logger)
+	g.Broker = broker.New(conn, sw, w.h.api.Custody, logger)
+	defer func() {
+		if t.Failed() {
+			t.Logf("gateway logs:\n%s", logs.String())
+		}
+	}()
 	mux := http.NewServeMux()
 	mux.Handle("/mcp/{gateway}", g.Handler())
 	srv := httptest.NewServer(mux)
