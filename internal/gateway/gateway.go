@@ -76,6 +76,12 @@ type toolsEntry struct {
 // caller is an authenticated gateway token.
 type caller struct {
 	workspaceID, gatewayID, principalID, tokenID int64
+	// memberCredential is decided once, inside the access-check transaction:
+	// a per_member call dials with the member's own credential or fails; it
+	// never falls back to the shared one (R6). listing marks tool discovery,
+	// which is allowed a different credential rule than calls.
+	memberCredential bool
+	listing          bool
 }
 
 type callerKey struct{}
@@ -179,10 +185,23 @@ var ownerIDPattern = regexp.MustCompile(`^own_[0-9a-f]{16}$`)
 
 // ownerServer builds a server over every attached workspace's ready
 // connections. Each call is decided in the owning workspace, anchored at its
-// default shared gateway, as its owner principal (M3, ADR-0014).
+// default shared gateway, as the owner account's own principal (M3,
+// ADR-0014). P3: the principal is resolved from the owner account — never
+// from another owner of the workspace — and re-resolved on every call. P4:
+// an expired workspace's tools are skipped at listing and refused at call
+// time. P5: tool names carry the workspace and connection so equal names
+// stay apart.
 func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "mcpkg-owner-gateway", Version: g.Version}, nil)
+	var ownerAccountID int64
+	if err := g.DB.QueryRowContext(ctx, `SELECT mcpkg_owner_gateway_account_for_id($1)`, oc.gatewayID).Scan(&ownerAccountID); err != nil || ownerAccountID == 0 {
+		if err != nil {
+			g.logErr("owner account", err)
+		}
+		return srv
+	}
 	var tools []exposed
+	seen := map[string]bool{}
 	rows, err := g.DB.QueryContext(ctx, `SELECT workspace_id FROM mcpkg_owner_gateway_workspaces($1)`, oc.gatewayID)
 	if err != nil {
 		g.logErr("owner workspaces", err)
@@ -199,31 +218,32 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 	}
 	_ = rows.Close()
 	for _, wsID := range wsIDs {
-		var principalID, gwID int64
-		var conns []connection
-		err := console.InWorkspace(ctx, g.DB, wsID, func(tx *sql.Tx) error {
-			if err := tx.QueryRowContext(ctx, `SELECT p.id, g.id FROM principals p JOIN gateways g ON g.workspace_id = p.workspace_id AND g.is_default
-				WHERE p.workspace_id = $1 AND p.account_id IS NOT NULL AND p.role = 'owner' AND p.status = 'active' LIMIT 1`, wsID).
-				Scan(&principalID, &gwID); err != nil {
-				return err
+		c, refuse, err := g.ownerCallerFor(ctx, wsID, oc.gatewayID, ownerAccountID)
+		if refuse != "" || err != nil || c.principalID == 0 {
+			if err != nil {
+				g.logErr("owner workspace "+strconv.FormatInt(wsID, 10), err)
 			}
+			continue // expired plan, or the account no longer qualifies (detached)
+		}
+		var conns []connection
+		err = console.InWorkspace(ctx, g.DB, wsID, func(tx *sql.Tx) error {
 			rows, err := tx.QueryContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cc.version, cc.kind, cc.header_name, cc.key_id, cc.nonce, cc.ciphertext,
 					COALESCE(cc.envelope_version, 'v1'), cc.wrapped_dek, COALESCE(cc.wrap_key_ref, ''), COALESCE(cc.wrap_version, 0),
 					COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1), COALESCE(cn.credential_mode, 'shared')
 				FROM connections cn JOIN connection_credentials cc ON cc.connection_id = cn.id
 				WHERE cn.workspace_id = $1 AND cn.status = 'ready' AND (cn.scope = 'workspace' OR cn.owner_id = $2)
-				ORDER BY cn.id`, wsID, principalID)
+				ORDER BY cn.id`, wsID, c.principalID)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var c connection
-				if err := rows.Scan(&c.id, &c.name, &c.endpoint, &c.credVersion, &c.kind, &c.headerName, &c.keyID, &c.nonce, &c.ciphertext,
-					&c.envelopeVersion, &c.wrappedDEK, &c.wrapKeyRef, &c.wrapVersion, &c.keyVersion, &c.revision, &c.credentialMode); err != nil {
+				var x connection
+				if err := rows.Scan(&x.id, &x.name, &x.endpoint, &x.credVersion, &x.kind, &x.headerName, &x.keyID, &x.nonce, &x.ciphertext,
+					&x.envelopeVersion, &x.wrappedDEK, &x.wrapKeyRef, &x.wrapVersion, &x.keyVersion, &x.revision, &x.credentialMode); err != nil {
 					return err
 				}
-				conns = append(conns, c)
+				conns = append(conns, x)
 			}
 			return rows.Err()
 		})
@@ -232,13 +252,22 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 			continue
 		}
 		for _, conn := range conns {
-			ts, err := g.upstreamTools(ctx, caller{workspaceID: wsID}, conn)
+			ts, err := g.upstreamTools(ctx, caller{workspaceID: wsID, principalID: c.principalID, listing: true}, conn)
 			if err != nil {
 				continue
 			}
 			for _, t := range ts {
-				c := caller{workspaceID: wsID, principalID: principalID, gatewayID: gwID}
-				tools = append(tools, exposed{tool: t, handler: g.handlerFor(c, conn, t.Name)})
+				// P5: the exposed name carries the immutable workspace and
+				// connection binding, and still contains the upstream name.
+				name := t.Name + "@w" + strconv.FormatInt(wsID, 10) + "_c" + strconv.FormatInt(conn.id, 10)
+				if seen[name] {
+					continue
+				}
+				seen[name] = true
+				exposedTool := *t
+				exposedTool.Name = name
+				tools = append(tools, exposed{tool: &exposedTool,
+					handler: g.ownerToolHandler(oc, wsID, ownerAccountID, conn, t.Name)})
 			}
 		}
 	}
@@ -247,6 +276,72 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 	srv.AddTool(&mcp.Tool{Name: "call_tool", Description: "Call a tool found with search_tools. Access is checked again for every call.",
 		InputSchema: callSchema}, callHandler(tools))
 	return srv
+}
+
+// ownerCallerFor resolves the owner account's principal and the workspace's
+// plan gate inside a scoped transaction. refuse is a non-empty client message
+// when the workspace's plan forbids gateway use. When the account no longer
+// owns the workspace, the attachment is dropped and no caller is returned
+// (P3). Runs on every call too, so access changes take effect immediately.
+func (g *Gateway) ownerCallerFor(ctx context.Context, wsID, ownerGatewayID, ownerAccountID int64) (caller, string, error) {
+	var c caller
+	refuse := ""
+	err := console.InWorkspace(ctx, g.DB, wsID, func(tx *sql.Tx) error {
+		var p plan.Workspace
+		var paidUntil sql.NullTime
+		if err := tx.QueryRowContext(ctx, `SELECT trial_ends_at, paid_seat_blocks, paid_until FROM workspaces WHERE id = $1`, wsID).
+			Scan(&p.TrialEndsAt, &p.PaidBlocks, &paidUntil); err != nil {
+			return err
+		}
+		p.PaidUntil = paidUntil.Time
+		if !p.GatewayAllowed(g.Now()) {
+			refuse = "This workspace's free month is over, so its tools can't be used until it has a paid plan."
+			return nil
+		}
+		var gwID, principalID int64
+		err := tx.QueryRowContext(ctx, `SELECT g.id, p.id FROM gateways g
+			JOIN principals p ON p.workspace_id = g.workspace_id AND p.account_id = $2 AND p.status = 'active'
+			WHERE g.workspace_id = $1 AND g.is_default LIMIT 1`, wsID, ownerAccountID).
+			Scan(&gwID, &principalID)
+		if errors.Is(err, sql.ErrNoRows) {
+			// The account no longer qualifies: detach this workspace (P3).
+			_, derr := tx.ExecContext(ctx, `DELETE FROM gateway_workspaces WHERE owner_gateway_id = $1 AND workspace_id = $2`,
+				ownerGatewayID, wsID)
+			return derr
+		}
+		if err != nil {
+			return err
+		}
+		c = caller{workspaceID: wsID, principalID: principalID, gatewayID: gwID}
+		return nil
+	})
+	if refuse != "" {
+		return caller{}, refuse, nil
+	}
+	if err != nil {
+		return caller{}, "", err
+	}
+	return c, "", nil
+}
+
+// ownerToolHandler re-resolves the owner caller on every call (P3/P4) and
+// then runs the normal brokered handler with the connection's original tool
+// name.
+func (g *Gateway) ownerToolHandler(oc ownerCaller, wsID, ownerAccountID int64, conn connection, toolName string) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		c, refuse, err := g.ownerCallerFor(ctx, wsID, oc.gatewayID, ownerAccountID)
+		if refuse != "" {
+			return errorResult(refuse), nil
+		}
+		if err != nil {
+			g.logErr("owner call "+strconv.FormatInt(wsID, 10), err)
+			return errorResult("mcpkg couldn't check your access right now, so the call was not sent."), nil
+		}
+		if c.principalID == 0 {
+			return errorResult("You no longer have access to this workspace's tools."), nil
+		}
+		return g.handlerFor(c, conn, toolName)(ctx, req)
+	}
 }
 
 // Handler authenticates, then hands the request to a stateless MCP server
@@ -409,7 +504,7 @@ func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection
 			g.logErr("load access", err)
 			continue
 		}
-		tools, err := g.upstreamTools(ctx, c, conn)
+		tools, err := g.upstreamTools(ctx, caller{workspaceID: c.workspaceID, principalID: c.principalID, listing: true}, conn)
 		if err != nil {
 			g.logWarn("upstream tools/list failed", "connection", conn.id, "err", err)
 			continue
@@ -553,7 +648,7 @@ func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID int64
 	case !hasCredential || status != "ready":
 		return nil, console.ErrNotReady
 	}
-	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID}, conn)
+	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID, listing: true}, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -704,6 +799,13 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 		if d.Reason == "member_connect_required" {
 			return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
 		}
+		// R6: the credential decision was made inside the access-check
+		// transaction. An admitted per_member call dials with the member's
+		// own credential — decided here, never re-derived in the dial, and
+		// never falling back to the shared credential.
+		if conn.credentialMode == "per_member" {
+			c.memberCredential = true
+		}
 		if !d.Allowed {
 			return errorResult("Access denied (" + d.Reason + "). Ask a workspace owner or admin for access."), nil
 		}
@@ -776,14 +878,20 @@ func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refre
 		}
 	} else {
 		// ADR-0010: the broker decrypts and applies the credential; the
-		// plaintext never reaches the gateway. ADR-0015: on a per_member
-		// connection the caller's own credential is used when it exists.
-		// Without one, only discovery reaches here (the call path refuses
-		// with member_connect_required before dispatch): the tool list is
-		// served with the shared credential so the member sees what they
-		// could use, but no tool is ever invoked with it.
+		// plaintext never reaches the gateway.
 		bc := conn.toBroker()
-		if conn.credentialMode == "per_member" {
+		switch {
+		case c.memberCredential:
+			// R6: decided once inside the access-check transaction. The
+			// member row may have gone since; the broker then fails and the
+			// call is refused — there is no fallback to the shared
+			// credential.
+			bc.UseMember = true
+			bc.PrincipalID = c.principalID
+		case c.listing && conn.credentialMode == "per_member":
+			// Discovery only (R7 reworks this): list with the member's own
+			// credential when it exists, else with the shared one for tool
+			// metadata only. Calls never take this path.
 			var has bool
 			if err := g.DB.QueryRowContext(ctx, `SELECT mcpkg_member_credential_exists($1, $2, $3)`,
 				c.workspaceID, conn.id, c.principalID).Scan(&has); err == nil && has {
