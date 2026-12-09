@@ -225,6 +225,24 @@ jobs:
             echo "--- FAIL: TestM1_CaddyfileValidates (${image:-no caddy image in deploy/docker-compose.yml})" >> acceptance.log
             exit 1
           fi
+      # H4: every script in scripts/ passes shellcheck at info level (errors,
+      # warnings and info; style suggestions don't count). Moves into the go
+      # job once it passes.
+      - name: Scripts pass shellcheck
+        if: always()
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            echo "--- FAIL: TestM1_ScriptsPassShellcheck (shellcheck is not installed)" >> acceptance.log
+            exit 1
+          fi
+          shellcheck --version | sed -n 2p
+          if shellcheck --severity=info --format=gcc scripts/*.sh > shellcheck.txt; then
+            echo "--- PASS: TestM1_ScriptsPassShellcheck" >> acceptance.log
+          else
+            cat shellcheck.txt
+            echo "--- FAIL: TestM1_ScriptsPassShellcheck ($(wc -l < shellcheck.txt) findings)" >> acceptance.log
+            exit 1
+          fi
       - name: summary
         if: always()
         run: |
