@@ -69,6 +69,40 @@ func TestOwnerGatewayStopsListingAfterRemoval(t *testing.T) {
 	if _, err := w.h.store.DB.ExecContext(ctx, `UPDATE principals SET role = 'owner' WHERE id = $1`, w.bobID); err != nil {
 		t.Fatal(err)
 	}
+	// Diagnostics: what the owner gateway sees now.
+	var ogAccount, wsID int64
+	if err := w.h.store.DB.QueryRowContext(ctx, `SELECT owner_account_id FROM owner_gateways WHERE public_id = $1`, pub).Scan(&ogAccount); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.h.store.DB.QueryRowContext(ctx, `SELECT id FROM workspaces LIMIT 1`).Scan(&wsID); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("owner_account_id=%d wsID=%d aliceID=%d bobID=%d", ogAccount, wsID, w.aliceID, w.bobID)
+	prows, err := w.h.store.DB.QueryContext(ctx, `SELECT p.id, p.account_id, p.status, p.role FROM principals p WHERE p.workspace_id = $1`, wsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for prows.Next() {
+		var pid, acct int64
+		var status, role string
+		if err := prows.Scan(&pid, &acct, &status, &role); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("principal id=%d account=%d status=%s role=%s", pid, acct, status, role)
+	}
+	_ = prows.Close()
+	grows, err := w.h.store.DB.QueryContext(ctx, `SELECT owner_gateway_id, workspace_id FROM gateway_workspaces`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for grows.Next() {
+		var og, ws int64
+		if err := grows.Scan(&og, &ws); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("attachment og=%d ws=%d", og, ws)
+	}
+	_ = grows.Close()
 	if after := diagSearch(t, s, ""); len(after) != 0 {
 		t.Fatalf("after alice was removed, her owner gateway still lists %v", after)
 	}
