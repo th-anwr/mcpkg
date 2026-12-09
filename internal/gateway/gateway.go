@@ -227,7 +227,7 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 			return rows.Err()
 		})
 		if err != nil {
-			g.logErr("owner workspace tools", err, "workspace", wsID)
+			g.logErr("owner workspace tools "+strconv.FormatInt(wsID, 10), err)
 			continue
 		}
 		for _, conn := range conns {
