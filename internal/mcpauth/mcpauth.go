@@ -118,6 +118,15 @@ func MetadataURL(siteURL, publicID string) string {
 	return strings.TrimRight(siteURL, "/") + "/.well-known/oauth-protected-resource/mcp/" + publicID
 }
 
+// CatalogueResourceID is the catalogue connector's resource name (ADR-0013).
+const CatalogueResourceID = "catalogue"
+
+// CatalogueResourceURL is the catalogue connector's MCP URL, which is also
+// its OAuth resource.
+func CatalogueResourceURL(siteURL string) string {
+	return strings.TrimRight(siteURL, "/") + "/mcp/" + CatalogueResourceID
+}
+
 // cors lets browser-based MCP clients use the public endpoints. None of
 // them reads cookies.
 func (s *Server) cors(h http.HandlerFunc) http.HandlerFunc {
@@ -147,6 +156,18 @@ func (s *Server) asMetadata(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) prMetadata(w http.ResponseWriter, r *http.Request) {
 	pub := r.PathValue("gateway")
+	// The catalogue connector is a platform resource with no workspace row
+	// behind it (ADR-0013).
+	if pub == CatalogueResourceID {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"resource":                 CatalogueResourceURL(s.SiteURL),
+			"authorization_servers":    []string{s.SiteURL},
+			"scopes_supported":         []string{scope},
+			"bearer_methods_supported": []string{"header"},
+			"resource_name":            "mcpkg catalogue",
+		})
+		return
+	}
 	var exists bool
 	// SECURITY DEFINER helper (ADR-0009): gateways is row-level secured and
 	// this lookup has no workspace scope.
@@ -289,6 +310,7 @@ type authRequest struct {
 	consentParams             map[string]string
 	gatewayPlan               plan.Workspace
 	gatewayPublicID, resource string
+	isCatalogue               bool
 }
 
 // check validates an authorization request, for both showing the consent
@@ -327,6 +349,28 @@ func (s *Server) check(r *http.Request, q url.Values) authRequest {
 	pub, ok := strings.CutPrefix(a.resource, s.SiteURL+"/mcp/")
 	if !ok || pub == "" || strings.Contains(pub, "/") {
 		a.errCode, a.errDesc = "invalid_target", "resource must be an mcpkg gateway URL"
+		return a
+	}
+	// The catalogue connector has no workspace behind it: any signed-in
+	// account may use it, the consent page just names the resource
+	// (ADR-0013).
+	if pub == CatalogueResourceID {
+		a.isCatalogue = true
+		a.gatewayPublicID = pub
+		a.gatewayName = "mcpkg catalogue"
+		a.workspace = "mcpkg"
+		acct, signedIn := s.Auth.Current(r)
+		if !signedIn {
+			a.needSignIn = true
+			return a
+		}
+		a.account = acct
+		a.consentParams = map[string]string{}
+		for _, k := range []string{"response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope"} {
+			if v := q.Get(k); v != "" {
+				a.consentParams[k] = v
+			}
+		}
 		return a
 	}
 	var paidUntil sql.NullTime
@@ -445,6 +489,17 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := randomToken()
+	if a.isCatalogue {
+		// No workspace or principal behind the catalogue (ADR-0013).
+		if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, expires_at)
+			VALUES ($1, $2, $3, $4, 'catalogue', $5)`, hashOf(code), a.clientID, a.redirectURI, a.challenge, s.Now().Add(codeTTL)); err != nil {
+			s.logErr("store code", err)
+			s.Render(w, r, Consent{Error: "Something went wrong. Please try again."})
+			return
+		}
+		s.back(w, r, a, url.Values{"code": {code}})
+		return
+	}
 	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, workspace_id, gateway_id, principal_id, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, hashOf(code), a.clientID, a.redirectURI, a.challenge, a.workspaceID, a.gatewayID, a.principalID,
 		s.Now().Add(codeTTL)); err != nil {
@@ -490,10 +545,44 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		WHERE c.code_hash = $1 AND g.workspace_id = c.workspace_id AND g.id = c.gateway_id
 		RETURNING c.client_id, c.redirect_uri, c.code_challenge, c.workspace_id, c.gateway_id, c.principal_id, c.expires_at, g.public_id`,
 		hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &ws, &gw, &principal, &expires, &pub)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		tokenErr(w, "invalid_grant", "unknown, expired or already used code")
+	if errors.Is(err, sql.ErrNoRows) {
+		// Catalogue resource code (ADR-0013): no gateway row joins it.
+		err = tx.QueryRowContext(ctx, `DELETE FROM oauth_codes WHERE code_hash = $1 AND resource = 'catalogue'
+			RETURNING client_id, redirect_uri, code_challenge, expires_at`,
+			hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			tokenErr(w, "invalid_grant", "unknown, expired or already used code")
+			return
+		}
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if clientID != f.Get("client_id") || redirect != f.Get("redirect_uri") || !s.Now().Before(expires) {
+			tokenErr(w, "invalid_grant", "the code doesn't match this client, redirect_uri or time")
+			return
+		}
+		if !pkceOK(f.Get("code_verifier"), challenge) {
+			tokenErr(w, "invalid_grant", "code_verifier doesn't match the code_challenge")
+			return
+		}
+		if f.Get("resource") != "" && f.Get("resource") != CatalogueResourceURL(s.SiteURL) {
+			tokenErr(w, "invalid_target", "resource doesn't match the catalogue connector")
+			return
+		}
+		out, err := s.issue(ctx, tx, 0, clientID, nil, nil, nil, CatalogueResourceID)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
+	}
+	switch {
 	case err != nil:
 		s.fail(w, err)
 		return
@@ -507,7 +596,7 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		tokenErr(w, "invalid_target", "resource doesn't match the authorized gateway")
 		return
 	}
-	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal)
+	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal, "")
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -530,14 +619,15 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	var id, family, ws, gw, principal int64
-	var clientID string
+	var id, family int64
+	var ws, gw, principal sql.NullInt64
+	var clientID, resource string
 	var expires time.Time
 	var rotated, revoked bool
-	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(family_id, id), client_id, workspace_id, gateway_id, principal_id, refresh_expires_at,
+	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(family_id, id), client_id, workspace_id, gateway_id, principal_id, resource, refresh_expires_at,
 			rotated_at IS NOT NULL, revoked_at IS NOT NULL
 		FROM oauth_tokens WHERE refresh_hash = $1 FOR UPDATE`, hashOf(f.Get("refresh_token"))).
-		Scan(&id, &family, &clientID, &ws, &gw, &principal, &expires, &rotated, &revoked)
+		Scan(&id, &family, &clientID, &ws, &gw, &principal, &resource, &expires, &rotated, &revoked)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		tokenErr(w, "invalid_grant", "unknown refresh token")
@@ -561,7 +651,7 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out, err := s.issue(ctx, tx, family, clientID, ws, gw, principal)
+	out, err := s.issue(ctx, tx, family, clientID, ws, gw, principal, resource)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -573,16 +663,16 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) issue(ctx context.Context, tx *sql.Tx, family int64, clientID string, ws, gw, principal int64) (map[string]any, error) {
+func (s *Server) issue(ctx context.Context, tx *sql.Tx, family int64, clientID string, ws, gw, principal any, resource string) (map[string]any, error) {
 	access, refresh := AccessPrefix+randomToken(), refreshPrefix+randomToken()
 	now := s.Now()
 	var fam any
 	if family != 0 {
 		fam = family
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_tokens (family_id, client_id, workspace_id, gateway_id, principal_id, access_hash, refresh_hash,
-			access_expires_at, refresh_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		fam, clientID, ws, gw, principal, hashOf(access), hashOf(refresh), now.Add(accessTTL), now.Add(refreshTTL)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_tokens (family_id, client_id, workspace_id, gateway_id, principal_id, resource, access_hash, refresh_hash,
+			access_expires_at, refresh_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		fam, clientID, ws, gw, principal, resource, hashOf(access), hashOf(refresh), now.Add(accessTTL), now.Add(refreshTTL)); err != nil {
 		return nil, err
 	}
 	return map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(accessTTL.Seconds()),
@@ -624,6 +714,19 @@ func VerifyAccessToken(ctx context.Context, db *sql.DB, token string, now time.T
 	}
 	c.Plan.PaidUntil = paidUntil.Time
 	return c, nil
+}
+
+// VerifyCatalogueToken checks an access token for the catalogue connector
+// (ADR-0013). There is no workspace or plan behind it.
+func VerifyCatalogueToken(ctx context.Context, db *sql.DB, token string, now time.Time) error {
+	var expires time.Time
+	var revoked bool
+	err := db.QueryRowContext(ctx, `SELECT access_expires_at, revoked FROM mcpkg_catalogue_access_token($1)`, hashOf(token)).
+		Scan(&expires, &revoked)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (revoked || !now.Before(expires))) {
+		return ErrInvalidToken
+	}
+	return err
 }
 
 var verifierChars = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)

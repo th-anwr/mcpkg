@@ -29,6 +29,7 @@ import (
 
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/broker"
+	"github.com/mcpkg/mcpkg/internal/catalogue"
 	"github.com/mcpkg/mcpkg/internal/config"
 	"github.com/mcpkg/mcpkg/internal/console"
 	"github.com/mcpkg/mcpkg/internal/custody"
@@ -72,16 +73,17 @@ func staticURL(name string) string {
 
 // Server is the HTTP application.
 type Server struct {
-	Cfg      config.Config
-	Store    *store.Store
-	Resolver *submit.Resolver
-	Log      *slog.Logger
-	pages    map[string]*template.Template
-	text     *ttemplate.Template
-	Auth     *authn.Service   // nil while sign-in is off (ADR-0003)
-	Console  http.Handler     // the /api/v1/ management API; nil while sign-in is off
-	Gateway  *gateway.Gateway // the /mcp/{gateway} endpoint; nil while sign-in is off
-	OAuth    *mcpauth.Server  // OAuth for MCP clients (ADR-0005); nil while sign-in is off
+	Cfg       config.Config
+	Store     *store.Store
+	Resolver  *submit.Resolver
+	Log       *slog.Logger
+	pages     map[string]*template.Template
+	text      *ttemplate.Template
+	Auth      *authn.Service // nil while sign-in is off (ADR-0003)
+	Console   http.Handler   // the /api/v1/ management API; nil while sign-in is off
+	Gateway   *gateway.Gateway
+	Catalogue *catalogue.Server
+	OAuth     *mcpauth.Server
 
 	searchMu     sync.Mutex
 	searchCache  map[store.SearchParams]searchEntry
@@ -92,7 +94,7 @@ type Server struct {
 
 	// Per-address limits on the public, unauthenticated surfaces (handoff S4,
 	// gate TestM1_RateLimitsOnPublicEndpoints). In-memory per process; keyed by
-	// ratelimit.ClientIP, which trusts the last X-Forwarded-For hop — correct
+	// ratelimit.ClientIP, which trusts the last X-Forwarded-For hop â€” correct
 	// only while Caddy is the sole edge (issue N26 in ISSUES-NEW).
 	searchLimit *ratelimit.Limiter // /api/search: bursts of scrapers
 	startLimit  *ratelimit.Limiter // /auth/{provider}/start: sign-in brute force
@@ -302,6 +304,7 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Console = api
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 			s.Gateway.SiteURL = cfg.SiteURL
+			s.Catalogue = catalogue.New(st.DB, cfg.SiteURL, log)
 			// ADR-0010: envelope-v2 credentials unwrap through the broker's
 			// key service. BROKER_KEY_MASTER is the dev software service;
 			// production gets the managed KMS adapter (Validate refuses the
@@ -369,7 +372,8 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 	if s.Gateway != nil {
-		mux.Handle("/mcp/{gateway}", s.Gateway.Handler()) // MCP clients, with gateway tokens (ADR-0004)
+		mux.Handle("/mcp/catalogue", s.Catalogue.Handler()) // catalogue connector, before the gateway pattern
+		mux.Handle("/mcp/{gateway}", s.Gateway.Handler())   // MCP clients, with gateway tokens (ADR-0004)
 	}
 	if s.OAuth != nil {
 		s.OAuth.Routes(mux)
@@ -575,7 +579,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	title := "Browse MCP servers"
 	if p.Query != "" {
-		title = fmt.Sprintf("Results for “%s”", p.Query)
+		title = fmt.Sprintf("Results for â€œ%sâ€", p.Query)
 	}
 	d := s.base(title, "")
 	d.Results, d.Total, d.Params, d.Query, d.Nav = res, total, p, p.Query, "search"
@@ -836,7 +840,7 @@ func (s *Server) submitPost(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.RecordSubmission(r.Context(), link, key, res.ToolID, "accepted", "")
 	t, err := s.Store.GetTool(r.Context(), res.ToolID)
 	if err == nil {
-		d.Message = fmt.Sprintf("Thanks! %s is queued for checks (health → security → smoke test → page). Its page will be at %s/tool/%s within a few minutes.", t.Name, s.Cfg.SiteURL, t.Slug)
+		d.Message = fmt.Sprintf("Thanks! %s is queued for checks (health â†’ security â†’ smoke test â†’ page). Its page will be at %s/tool/%s within a few minutes.", t.Name, s.Cfg.SiteURL, t.Slug)
 	} else {
 		d.Message = "Thanks! Your server is queued for checks."
 	}
