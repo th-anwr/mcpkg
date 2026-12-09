@@ -87,6 +87,10 @@ COMPOSE_ARGS="-f /opt/mcpkg/deploy/docker-compose.yml --env-file /opt/mcpkg/.env
 if [ "$ROLE" = "core" ] && ssh "${SSH_OPTS[@]}" "ubuntu@$HOST" "test -f /opt/mcpkg/.env.owner"; then
   COMPOSE_ARGS="$COMPOSE_ARGS --env-file /opt/mcpkg/.env.owner"
 fi
+# Workers run worker-heavy under the heavy profile, as bootstrap.sh does.
+if [ "$ROLE" = "worker" ]; then
+  COMPOSE_ARGS="$COMPOSE_ARGS --profile heavy"
+fi
 ENFORCE=0
 ssh "${SSH_OPTS[@]}" "ubuntu@$PROBE_HOST" "test -f /opt/mcpkg/.env.owner" && ENFORCE=1
 ENV_OK=1
@@ -102,7 +106,9 @@ if [ "$ENV_OK" != "1" ]; then
   fi
   log "warning: couldn't read the environment of $NO_OWNER_SVC on $HOST (roll-out step 1: .env.owner not on the core yet)"
 else
-  LEAK="$(printf '%s\n' "$ENV_OUT" | grep -E '^(POSTGRES_PASSWORD|MIGRATOR_DATABASE_URL)=' || true)"
+  # Variable names only: the values are the owner's credentials, and this
+  # output ends up in terminals and logs.
+  LEAK="$(printf '%s\n' "$ENV_OUT" | grep -oE '^(POSTGRES_PASSWORD|MIGRATOR_DATABASE_URL)=' | tr -d '=' | sort -u | paste -sd ' ' - || true)"
   if [ -n "$LEAK" ]; then
     if [ "$ENFORCE" = "1" ]; then
       die "owner database credentials leaked into $NO_OWNER_SVC on $HOST: $LEAK"

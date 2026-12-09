@@ -1,10 +1,8 @@
-//go:build acceptance
-
 package e2e
 
-// H1 gate, owned by the reviewer. It fails on main until H1 is fixed: fix the
-// code, not the gate. The reviewer removes the build tag once it passes, so it
-// runs in the go job.
+// H1 gate, owned by the reviewer. It failed on main until H1 was fixed (#51),
+// and it passes since then, so it runs in the go job and the deploy gate
+// guards it. If it fails, fix the code, not the gate.
 
 import (
 	"bytes"
