@@ -373,7 +373,8 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.Gateway != nil {
 		mux.Handle("/mcp/catalogue", s.Catalogue.Handler()) // catalogue connector, before the gateway pattern
-		mux.Handle("/mcp/{gateway}", s.Gateway.Handler())   // MCP clients, with gateway tokens (ADR-0004)
+		mux.Handle("/mcp/owner/{gateway}", s.Gateway.OwnerHandler()) // the owner's canonical gateway (M3, ADR-0014)
+		mux.Handle("/mcp/{gateway}", s.Gateway.Handler())           // MCP clients, with gateway tokens (ADR-0004)
 	}
 	if s.OAuth != nil {
 		s.OAuth.Routes(mux)

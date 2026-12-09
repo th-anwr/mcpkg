@@ -88,11 +88,12 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger, rend
 func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.cors(s.asMetadata))
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp/{gateway}", s.cors(s.prMetadata))
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp/owner/{gateway}", s.cors(s.prOwnerMetadata))
 	mux.HandleFunc("POST /oauth/register", s.cors(limited(s.regLimit, s.register)))
 	mux.HandleFunc("POST /oauth/token", s.cors(limited(s.tokenLimit, s.token)))
 	mux.HandleFunc("GET /oauth/authorize", limited(s.authLimit, s.authorize))
 	mux.HandleFunc("POST /oauth/authorize", limited(s.authLimit, s.approve))
-	for _, p := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp/{gateway}", "/oauth/register", "/oauth/token"} {
+	for _, p := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp/{gateway}", "/.well-known/oauth-protected-resource/mcp/owner/{gateway}", "/oauth/register", "/oauth/token"} {
 		mux.HandleFunc("OPTIONS "+p, s.cors(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	}
 }
@@ -125,6 +126,18 @@ const CatalogueResourceID = "catalogue"
 // its OAuth resource.
 func CatalogueResourceURL(siteURL string) string {
 	return strings.TrimRight(siteURL, "/") + "/mcp/" + CatalogueResourceID
+}
+
+// OwnerResourceURL is an owner gateway's MCP URL, which is also its OAuth
+// resource (ADR-0014).
+func OwnerResourceURL(siteURL, publicID string) string {
+	return strings.TrimRight(siteURL, "/") + "/mcp/owner/" + publicID
+}
+
+// OwnerMetadataURL is where an owner gateway's protected-resource metadata
+// lives.
+func OwnerMetadataURL(siteURL, publicID string) string {
+	return strings.TrimRight(siteURL, "/") + "/.well-known/oauth-protected-resource/mcp/owner/" + publicID
 }
 
 // cors lets browser-based MCP clients use the public endpoints. None of
@@ -185,6 +198,27 @@ func (s *Server) prMetadata(w http.ResponseWriter, r *http.Request) {
 		"scopes_supported":         []string{scope},
 		"bearer_methods_supported": []string{"header"},
 		"resource_name":            "mcpkg gateway",
+	})
+}
+
+// prOwnerMetadata serves RFC 9728 metadata for an owner gateway (ADR-0014).
+func (s *Server) prOwnerMetadata(w http.ResponseWriter, r *http.Request) {
+	pub := r.PathValue("gateway")
+	var exists bool
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT mcpkg_owner_gateway_exists($1)`, pub).Scan(&exists); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resource":                 OwnerResourceURL(s.SiteURL, pub),
+		"authorization_servers":    []string{s.SiteURL},
+		"scopes_supported":         []string{scope},
+		"bearer_methods_supported": []string{"header"},
+		"resource_name":            "mcpkg owner gateway",
 	})
 }
 
@@ -311,6 +345,8 @@ type authRequest struct {
 	gatewayPlan               plan.Workspace
 	gatewayPublicID, resource string
 	isCatalogue               bool
+	isOwner                   bool
+	ownerGatewayID            int64
 }
 
 // check validates an authorization request, for both showing the consent
@@ -364,6 +400,45 @@ func (s *Server) check(r *http.Request, q url.Values) authRequest {
 			a.needSignIn = true
 			return a
 		}
+		a.account = acct
+		a.consentParams = map[string]string{}
+		for _, k := range []string{"response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope"} {
+			if v := q.Get(k); v != "" {
+				a.consentParams[k] = v
+			}
+		}
+		return a
+	}
+	// An owner gateway is its own OAuth resource, and only its owner may
+	// consent (ADR-0014). It needs no workspace or plan behind it here.
+	if opub, ok := strings.CutPrefix(a.resource, s.SiteURL+"/mcp/owner/"); ok && opub != "" && !strings.Contains(opub, "/") {
+		var ogID, ownerAccountID int64
+		var ogName string
+		err := s.DB.QueryRowContext(ctx, `SELECT id, owner_account_id, name FROM mcpkg_owner_gateway_authorize_info($1)`, opub).
+			Scan(&ogID, &ownerAccountID, &ogName)
+		if errors.Is(err, sql.ErrNoRows) {
+			a.errCode, a.errDesc = "invalid_target", "no such owner gateway"
+			return a
+		}
+		if err != nil {
+			s.logErr("owner gateway lookup", err)
+			a.page = "Something went wrong. Please try again."
+			return a
+		}
+		acct, signedIn := s.Auth.Current(r)
+		if !signedIn {
+			a.needSignIn = true
+			return a
+		}
+		if acct.ID != ownerAccountID {
+			a.page = "Only this gateway's owner can connect to it."
+			return a
+		}
+		a.isOwner = true
+		a.ownerGatewayID = ogID
+		a.gatewayPublicID = opub
+		a.gatewayName = ogName
+		a.workspace = "mcpkg"
 		a.account = acct
 		a.consentParams = map[string]string{}
 		for _, k := range []string{"response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope"} {
@@ -489,6 +564,17 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := randomToken()
+	if a.isOwner {
+		// Owner-gateway code (ADR-0014): no workspace or principal behind it.
+		if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, owner_gateway_id, expires_at)
+			VALUES ($1, $2, $3, $4, 'owner', $5, $6)`, hashOf(code), a.clientID, a.redirectURI, a.challenge, a.ownerGatewayID, s.Now().Add(codeTTL)); err != nil {
+			s.logErr("store code", err)
+			s.Render(w, r, Consent{Error: "Something went wrong. Please try again."})
+			return
+		}
+		s.back(w, r, a, url.Values{"code": {code}})
+		return
+	}
 	if a.isCatalogue {
 		// No workspace or principal behind the catalogue (ADR-0013).
 		if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, expires_at)
@@ -570,7 +656,45 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 			tokenErr(w, "invalid_target", "resource doesn't match the catalogue connector")
 			return
 		}
-		out, err := s.issue(ctx, tx, 0, clientID, nil, nil, nil, CatalogueResourceID)
+		out, err := s.issue(ctx, tx, 0, clientID, nil, nil, nil, CatalogueResourceID, nil)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		// Owner-gateway resource code (ADR-0014).
+		var ownerID int64
+		err = tx.QueryRowContext(ctx, `DELETE FROM oauth_codes WHERE code_hash = $1 AND resource = 'owner'
+			RETURNING client_id, redirect_uri, code_challenge, owner_gateway_id, expires_at`,
+			hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &ownerID, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			tokenErr(w, "invalid_grant", "unknown, expired or already used code")
+			return
+		}
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if clientID != f.Get("client_id") || redirect != f.Get("redirect_uri") || !s.Now().Before(expires) {
+			tokenErr(w, "invalid_grant", "the code doesn't match this client, redirect_uri or time")
+			return
+		}
+		if !pkceOK(f.Get("code_verifier"), challenge) {
+			tokenErr(w, "invalid_grant", "code_verifier doesn't match the code_challenge")
+			return
+		}
+		if f.Get("resource") != "" && !strings.HasPrefix(f.Get("resource"), s.SiteURL+"/mcp/owner/") {
+			tokenErr(w, "invalid_target", "resource doesn't match the owner gateway")
+			return
+		}
+		out, err := s.issue(ctx, tx, 0, clientID, nil, nil, nil, "owner", ownerID)
 		if err != nil {
 			s.fail(w, err)
 			return
@@ -596,7 +720,7 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		tokenErr(w, "invalid_target", "resource doesn't match the authorized gateway")
 		return
 	}
-	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal, "")
+	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal, "", nil)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -620,14 +744,14 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var id, family int64
-	var ws, gw, principal sql.NullInt64
+	var ws, gw, principal, ownerID sql.NullInt64
 	var clientID, resource string
 	var expires time.Time
 	var rotated, revoked bool
-	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(family_id, id), client_id, workspace_id, gateway_id, principal_id, resource, refresh_expires_at,
+	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(family_id, id), client_id, workspace_id, gateway_id, principal_id, resource, owner_gateway_id, refresh_expires_at,
 			rotated_at IS NOT NULL, revoked_at IS NOT NULL
 		FROM oauth_tokens WHERE refresh_hash = $1 FOR UPDATE`, hashOf(f.Get("refresh_token"))).
-		Scan(&id, &family, &clientID, &ws, &gw, &principal, &resource, &expires, &rotated, &revoked)
+		Scan(&id, &family, &clientID, &ws, &gw, &principal, &resource, &ownerID, &expires, &rotated, &revoked)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		tokenErr(w, "invalid_grant", "unknown refresh token")
@@ -651,7 +775,7 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out, err := s.issue(ctx, tx, family, clientID, ws, gw, principal, resource)
+	out, err := s.issue(ctx, tx, family, clientID, ws, gw, principal, resource, ownerID)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -663,16 +787,16 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) issue(ctx context.Context, tx *sql.Tx, family int64, clientID string, ws, gw, principal any, resource string) (map[string]any, error) {
+func (s *Server) issue(ctx context.Context, tx *sql.Tx, family int64, clientID string, ws, gw, principal any, resource string, ownerGatewayID any) (map[string]any, error) {
 	access, refresh := AccessPrefix+randomToken(), refreshPrefix+randomToken()
 	now := s.Now()
 	var fam any
 	if family != 0 {
 		fam = family
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_tokens (family_id, client_id, workspace_id, gateway_id, principal_id, resource, access_hash, refresh_hash,
-			access_expires_at, refresh_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		fam, clientID, ws, gw, principal, resource, hashOf(access), hashOf(refresh), now.Add(accessTTL), now.Add(refreshTTL)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_tokens (family_id, client_id, workspace_id, gateway_id, principal_id, resource, owner_gateway_id, access_hash, refresh_hash,
+			access_expires_at, refresh_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		fam, clientID, ws, gw, principal, resource, ownerGatewayID, hashOf(access), hashOf(refresh), now.Add(accessTTL), now.Add(refreshTTL)); err != nil {
 		return nil, err
 	}
 	return map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(accessTTL.Seconds()),
@@ -727,6 +851,24 @@ func VerifyCatalogueToken(ctx context.Context, db *sql.DB, token string, now tim
 		return ErrInvalidToken
 	}
 	return err
+}
+
+// VerifyOwnerAccessToken checks an access token for one owner gateway
+// (ADR-0014) and returns that gateway's id. Gateway tokens for workspace
+// gateways never match: they aren't rows in oauth_tokens.
+func VerifyOwnerAccessToken(ctx context.Context, db *sql.DB, token string, now time.Time) (int64, error) {
+	var ownerID int64
+	var expires time.Time
+	var revoked bool
+	err := db.QueryRowContext(ctx, `SELECT owner_gateway_id, access_expires_at, revoked FROM mcpkg_owner_access_token($1)`, hashOf(token)).
+		Scan(&ownerID, &expires, &revoked)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (revoked || !now.Before(expires))) {
+		return 0, ErrInvalidToken
+	}
+	if err != nil {
+		return 0, err
+	}
+	return ownerID, nil
 }
 
 var verifierChars = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)

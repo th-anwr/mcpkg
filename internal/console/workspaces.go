@@ -73,6 +73,26 @@ func (a *API) me(w http.ResponseWriter, r *http.Request, acct authn.Account) {
 	})
 }
 
+// provisionOwnerGateway: POST /api/v1/me/owner-gateway (M3, ADR-0014). One
+// canonical owner gateway per account, idempotent under a race: the SECURITY
+// DEFINER helper upserts on the unique owner key and attaches every workspace
+// the account owns.
+func (a *API) provisionOwnerGateway(w http.ResponseWriter, r *http.Request, acct authn.Account) {
+	var pub string
+	var created bool
+	err := a.DB.QueryRowContext(r.Context(), `SELECT public_id, created FROM mcpkg_owner_gateway_provision($1)`, acct.ID).
+		Scan(&pub, &created)
+	if err != nil {
+		a.respondErr(w, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{"public_id": pub})
+}
+
 // createWorkspace: POST /api/v1/workspaces {"name"}. The caller becomes its
 // owner, the free month starts (ADR-0001), and the workspace gets its default
 // gateway (ADR-0007).

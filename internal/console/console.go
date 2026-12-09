@@ -54,6 +54,7 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API
 	}
 	a := &API{DB: db, Auth: auth, SiteURL: strings.TrimRight(siteURL, "/"), Log: log, Now: time.Now, mux: http.NewServeMux()}
 	a.mux.HandleFunc("GET /api/v1/me", a.signedIn(a.me))
+	a.mux.HandleFunc("POST /api/v1/me/owner-gateway", a.signedIn(a.provisionOwnerGateway))
 	a.mux.HandleFunc("POST /api/v1/workspaces", a.signedIn(a.createWorkspace))
 	a.mux.HandleFunc("GET /api/v1/workspaces/{ws}", a.member(a.workspace))
 	a.mux.HandleFunc("POST /api/v1/workspaces/{ws}/invites", a.member(a.createInvite))

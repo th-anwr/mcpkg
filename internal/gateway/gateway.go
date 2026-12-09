@@ -120,9 +120,136 @@ func New(db *sql.DB, key *custody.ServerKey, http *http.Client, log *slog.Logger
 		Broker: broker.New(db, nil, key, log)}
 }
 
+type ownerCaller struct {
+	gatewayID int64
+}
+
+type ownerKey struct{}
+
+// OwnerHandler serves /mcp/owner/{gateway} (M3, ADR-0014): the owner's
+// canonical gateway across every attached workspace. Only an owner-gateway
+// OAuth access token bound to this exact gateway works; workspace gateway
+// tokens are refused here.
+func (g *Gateway) OwnerHandler() http.Handler {
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		oc, ok := r.Context().Value(ownerKey{}).(ownerCaller)
+		if !ok {
+			return nil
+		}
+		return g.ownerServer(r.Context(), oc)
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		pub := r.PathValue("gateway")
+		if !ownerIDPattern.MatchString(pub) {
+			http.NotFound(w, r)
+			return
+		}
+		deny := func() {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="mcpkg gateway", resource_metadata="%s"`,
+				mcpauth.OwnerMetadataURL(g.SiteURL, pub)))
+			http.Error(w, "sign in with OAuth first (see the resource metadata)", http.StatusUnauthorized)
+		}
+		auth := r.Header.Get("Authorization")
+		token, ok := strings.CutPrefix(auth, "Bearer ")
+		if !ok || token == "" {
+			deny()
+			return
+		}
+		ownerID, err := mcpauth.VerifyOwnerAccessToken(r.Context(), g.DB, token, g.Now())
+		if err != nil {
+			deny()
+			return
+		}
+		var want int64
+		if err := g.DB.QueryRowContext(r.Context(), `SELECT mcpkg_owner_gateway_id_for_public($1)`, pub).Scan(&want); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if want != ownerID {
+			http.Error(w, "this token belongs to a different owner gateway", http.StatusForbidden)
+			return
+		}
+		mcpHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ownerKey{}, ownerCaller{gatewayID: ownerID})))
+	})
+}
+
+var ownerIDPattern = regexp.MustCompile(`^own_[0-9a-f]{16}$`)
+
+// ownerServer builds a server over every attached workspace's ready
+// connections. Each call is decided in the owning workspace, anchored at its
+// default shared gateway, as its owner principal (M3, ADR-0014).
+func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "mcpkg-owner-gateway", Version: g.Version}, nil)
+	var tools []exposed
+	rows, err := g.DB.QueryContext(ctx, `SELECT workspace_id FROM mcpkg_owner_gateway_workspaces($1)`, oc.gatewayID)
+	if err != nil {
+		g.logErr("owner workspaces", err)
+		return srv
+	}
+	var wsIDs []int64
+	for rows.Next() {
+		var ws int64
+		if err := rows.Scan(&ws); err != nil {
+			g.logErr("owner workspaces scan", err)
+			return srv
+		}
+		wsIDs = append(wsIDs, ws)
+	}
+	_ = rows.Close()
+	for _, wsID := range wsIDs {
+		var principalID, gwID int64
+		var conns []connection
+		err := console.InWorkspace(ctx, g.DB, wsID, func(tx *sql.Tx) error {
+			if err := tx.QueryRowContext(ctx, `SELECT p.id, g.id FROM principals p JOIN gateways g ON g.workspace_id = p.workspace_id AND g.is_default
+				WHERE p.workspace_id = $1 AND p.account_id IS NOT NULL AND p.role = 'owner' AND p.status = 'active' LIMIT 1`, wsID).
+				Scan(&principalID, &gwID); err != nil {
+				return err
+			}
+			rows, err := tx.QueryContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cc.version, cc.kind, cc.header_name, cc.key_id, cc.nonce, cc.ciphertext,
+					COALESCE(cc.envelope_version, 'v1'), cc.wrapped_dek, COALESCE(cc.wrap_key_ref, ''), COALESCE(cc.wrap_version, 0),
+					COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1)
+				FROM connections cn JOIN connection_credentials cc ON cc.connection_id = cn.id
+				WHERE cn.workspace_id = $1 AND cn.status = 'ready' AND (cn.scope = 'workspace' OR cn.owner_id = $2)
+				ORDER BY cn.id`, wsID, principalID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var c connection
+				if err := rows.Scan(&c.id, &c.name, &c.endpoint, &c.credVersion, &c.kind, &c.headerName, &c.keyID, &c.nonce, &c.ciphertext,
+					&c.envelopeVersion, &c.wrappedDEK, &c.wrapKeyRef, &c.wrapVersion, &c.keyVersion, &c.revision); err != nil {
+					return err
+				}
+				conns = append(conns, c)
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			g.logErr("owner workspace tools", err, "workspace", wsID)
+			continue
+		}
+		for _, conn := range conns {
+			ts, err := g.upstreamTools(ctx, caller{workspaceID: wsID}, conn)
+			if err != nil {
+				continue
+			}
+			for _, t := range ts {
+				c := caller{workspaceID: wsID, principalID: principalID, gatewayID: gwID}
+				tools = append(tools, exposed{tool: t, handler: g.handlerFor(c, conn, t.Name)})
+			}
+		}
+	}
+	srv.AddTool(&mcp.Tool{Name: "search_tools", Description: "Find tools you may call through this owner gateway. " +
+		"Returns matching tool names, descriptions and input schemas; then use call_tool.", InputSchema: searchSchema}, searchHandler(tools))
+	srv.AddTool(&mcp.Tool{Name: "call_tool", Description: "Call a tool found with search_tools. Access is checked again for every call.",
+		InputSchema: callSchema}, callHandler(tools))
+	return srv
+}
+
 // Handler authenticates, then hands the request to a stateless MCP server
-// built for this caller.
-func (g *Gateway) Handler() http.Handler {
+// built for this caller.func (g *Gateway) Handler() http.Handler {
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		c, ok := r.Context().Value(callerKey{}).(caller)
 		if !ok {
