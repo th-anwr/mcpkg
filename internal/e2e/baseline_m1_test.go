@@ -17,6 +17,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lib/pq"
@@ -76,8 +77,118 @@ func TestM2_CatalogueConnector(t *testing.T) {
 
 // M1 acceptance gates, kept in the normal test run: a regression on any of
 // these fails the go job and the deploy gate. They moved out of the
-// acceptance-tagged file once they passed on main (handoff rule). M3-M4 gates
+// acceptance-tagged file once they passed on main (handoff rule). M4 gates
 // stay in acceptance_test.go until they pass.
+
+// TestM3_OwnerGatewaySchema: one canonical gateway per owner account, with
+// workspace attachments, in new tables; the legacy gateways table keeps its
+// meaning (handoff 5.3).
+func TestM3_OwnerGatewaySchema(t *testing.T) {
+	conn := testDB(t)
+	if !tableExists(t, conn, "owner_gateways") {
+		t.Fatal("NOT BUILT (M3, handoff 5.3): there is no owner_gateways table")
+	}
+	for _, c := range []struct {
+		table   string
+		columns string
+	}{
+		{"owner_gateways", "owner_account_id"},
+		{"gateway_workspaces", "owner_gateway_id,workspace_id"},
+	} {
+		if !hasUniqueOn(t, conn, c.table, c.columns) {
+			t.Errorf("NOT BUILT (M3, handoff 5.3): no unique constraint on %s (%s)", c.table, c.columns)
+		}
+	}
+	if !tableExists(t, conn, "owner_gateway_connections") {
+		t.Error("NOT BUILT (M3, handoff 5.3): there is no owner_gateway_connections table")
+	}
+	if hasUniqueOn(t, conn, "gateways", "owner_id") {
+		t.Error("the legacy gateways table must not get a unique owner constraint (handoff 5.3)")
+	}
+}
+
+// TestM3_OwnerGatewayEndpoint: provisioning is idempotent under a race, the
+// owner endpoint is its own OAuth resource, and a legacy gateway token is
+// refused there (handoff 5.3 and 7).
+func TestM3_OwnerGatewayEndpoint(t *testing.T) {
+	a := newWebApp(t)
+	alice := a.h.signIn("alice")
+	var wg sync.WaitGroup
+	codes, ids := make([]int, 2), make([]string, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i], ids[i] = a.provisionOwnerGateway(alice)
+		}()
+	}
+	wg.Wait()
+	for _, code := range codes {
+		if code != http.StatusOK && code != http.StatusCreated {
+			t.Fatalf("NOT BUILT (M3, handoff 7): POST /api/v1/me/owner-gateway answered HTTP %d", code)
+		}
+	}
+	if ids[0] == "" || ids[0] != ids[1] {
+		t.Fatalf("two provisioning requests gave gateways %q and %q; want one", ids[0], ids[1])
+	}
+
+	path := "/mcp/owner/" + ids[0]
+	meta := a.site + "/.well-known/oauth-protected-resource" + path
+	resp, _ := a.do(http.MethodPost, path, "", "application/json", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(resp.Header.Get("WWW-Authenticate"), `resource_metadata="`+meta+`"`) {
+		t.Errorf("owner gateway with no token: HTTP %d %q; want 401 pointing at %s", resp.StatusCode, resp.Header.Get("WWW-Authenticate"), meta)
+	}
+
+	// A token for one of alice's legacy workspace gateways.
+	resp, body := a.do(http.MethodPost, "/api/v1/workspaces", alice, "application/json", `{"name":"Acme"}`)
+	var ws struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &ws); err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create workspace: HTTP %d %s", resp.StatusCode, body)
+	}
+	base := "/api/v1/workspaces/" + ws.ID
+	resp, body = a.do(http.MethodPost, base+"/gateways", alice, "application/json", `{"name":"Mine","kind":"personal"}`)
+	var gw struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(body, &gw); err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create gateway: HTTP %d %s", resp.StatusCode, body)
+	}
+	resp, body = a.do(http.MethodPost, fmt.Sprintf("%s/gateways/%d/tokens", base, gw.ID), alice, "application/json", `{"name":"legacy"}`)
+	var tok struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &tok); err != nil || resp.StatusCode != http.StatusCreated || tok.Token == "" {
+		t.Fatalf("legacy token: HTTP %d %s", resp.StatusCode, body)
+	}
+	if code := postToolsList(t, a.site+path, tok.Token); code != http.StatusUnauthorized && code != http.StatusForbidden {
+		t.Errorf("a legacy gateway token was accepted at the owner gateway: HTTP %d", code)
+	}
+}
+
+// provisionOwnerGateway asks for who's owner gateway and returns the HTTP
+// status and the gateway's public id. It runs in goroutines, so it reports a
+// failed request as status 0 instead of stopping the test.
+func (a *webApp) provisionOwnerGateway(who string) (int, string) {
+	r, err := http.NewRequest(http.MethodPost, a.site+"/api/v1/me/owner-gateway", strings.NewReader(`{}`))
+	if err != nil {
+		return 0, ""
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", a.site)
+	r.AddCookie(&http.Cookie{Name: authn.SessionCookie, Value: who})
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return 0, ""
+	}
+	defer resp.Body.Close()
+	var out struct {
+		PublicID string `json:"public_id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out.PublicID
+}
 
 // runtimeRole is the database role that the web, scheduler and worker
 // processes log in as after M1 (handoff 5.1). Migrations create it, and deploy
@@ -435,6 +546,20 @@ func tableExists(t *testing.T, conn *sql.DB, table string) bool {
 		t.Fatal(err)
 	}
 	return ok
+}
+
+// hasUniqueOn reports whether table has a unique index (a primary key
+// counts) on exactly these columns, given sorted and comma-separated.
+func hasUniqueOn(t *testing.T, conn *sql.DB, table, columns string) bool {
+	t.Helper()
+	var n int
+	if err := conn.QueryRowContext(context.Background(), `SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+		WHERE c.relname = $1 AND c.relnamespace = 'public'::regnamespace AND i.indisunique
+		AND (SELECT string_agg(a.attname, ',' ORDER BY a.attname) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum = ANY(i.indkey)) = $2`,
+		table, columns).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n > 0
 }
 
 // oauthToken runs the MCP OAuth flow (ADR-0005) through the real consent page
