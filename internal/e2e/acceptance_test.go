@@ -275,12 +275,3 @@ func hasUniqueOn(t *testing.T, conn *sql.DB, table, columns string) bool {
 	}
 	return n > 0
 }
-
-func tableExists(t *testing.T, conn *sql.DB, table string) bool {
-	t.Helper()
-	var ok bool
-	if err := conn.QueryRowContext(context.Background(), `SELECT to_regclass('public.' || $1) IS NOT NULL`, table).Scan(&ok); err != nil {
-		t.Fatal(err)
-	}
-	return ok
-}

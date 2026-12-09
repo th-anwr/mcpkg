@@ -381,6 +381,15 @@ func TestM1_AlertsAndTestedRestore(t *testing.T) {
 // hiddenInput matches the consent page's hidden form fields.
 var hiddenInput = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value="([^"]*)">`)
 
+func tableExists(t *testing.T, conn *sql.DB, table string) bool {
+	t.Helper()
+	var ok bool
+	if err := conn.QueryRowContext(context.Background(), `SELECT to_regclass('public.' || $1) IS NOT NULL`, table).Scan(&ok); err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
 // oauthToken runs the MCP OAuth flow (ADR-0005) through the real consent page
 // for who and resource, and returns the token endpoint's JSON answer.
 func (a *webApp) oauthToken(who, resource string) map[string]any {
