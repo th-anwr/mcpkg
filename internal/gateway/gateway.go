@@ -776,13 +776,20 @@ func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refre
 		}
 	} else {
 		// ADR-0010: the broker decrypts and applies the credential; the
-		// plaintext never reaches the gateway. ADR-0015: per_member
-		// connections carry the caller's own credential, never the shared
-		// one (the refusal above guarantees it exists).
+		// plaintext never reaches the gateway. ADR-0015: on a per_member
+		// connection the caller's own credential is used when it exists.
+		// Without one, only discovery reaches here (the call path refuses
+		// with member_connect_required before dispatch): the tool list is
+		// served with the shared credential so the member sees what they
+		// could use, but no tool is ever invoked with it.
 		bc := conn.toBroker()
 		if conn.credentialMode == "per_member" {
-			bc.UseMember = true
-			bc.PrincipalID = c.principalID
+			var has bool
+			if err := g.DB.QueryRowContext(ctx, `SELECT mcpkg_member_credential_exists($1, $2, $3)`,
+				c.workspaceID, conn.id, c.principalID).Scan(&has); err == nil && has {
+				bc.UseMember = true
+				bc.PrincipalID = c.principalID
+			}
 		}
 		rt, err := g.Broker.Transport(ctx, c.workspaceID, bc, g.HTTP.Transport, u.Host, refused)
 		if err != nil {

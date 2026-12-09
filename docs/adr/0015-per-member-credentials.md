@@ -37,6 +37,10 @@ the provider must never receive the shared credential on their behalf.
   provider tokens stay on the shared path until that PR. The no-fallback
   guarantee still holds for OAuth connections because the refusal happens
   before any dispatch.
+- Tool discovery for a member without a credential lists the connection's
+  tools with the shared credential, so the member sees what they could use;
+  no tool is ever invoked with it — every call is refused with
+  `member_connect_required` before dispatch.
 - A member credential exists only in envelope v2, so member credentials
   require the key service (BROKER_KEY_MASTER in dev, managed KMS in
   production).
