@@ -249,9 +249,9 @@ func TestM1_MemberCredentialUnderRuntimeRole(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A per_member connection whose provider accepts only bob's own
-	// credential. The shared one is alice's and is refused there.
-	up := newSecretUpstream(t, "bob-runtime-secret")
+	// A connection that starts shared, with alice's credential, then
+	// switches to per_member, where bob calls with his own.
+	up := newKeyUpstream(t)
 	connID := h.id("connection", h.call(alice, http.MethodPost, base+"/connections",
 		`{"name":"echo","endpoint_url":"https://api.example.com/mcp","scope":"workspace"}`))
 	if _, err := conn.ExecContext(ctx, `UPDATE connections SET endpoint_url = $1 WHERE id = $2`, up.srv.URL, connID); err != nil {
@@ -259,13 +259,10 @@ func TestM1_MemberCredentialUnderRuntimeRole(t *testing.T) {
 	}
 	need("shared credential", h.call(alice, http.MethodPut, fmt.Sprintf("%s/connections/%d/credential", base, connID),
 		`{"kind":"bearer","value":"alice-shared-secret"}`), http.StatusNoContent)
-	need("per_member", h.call(alice, http.MethodPatch, fmt.Sprintf("%s/connections/%d", base, connID), `{"credential_mode":"per_member"}`), http.StatusNoContent)
 	gw := h.id("gateway", h.call(alice, http.MethodPost, base+"/gateways", `{"name":"Team","kind":"shared"}`))
 	need("select connection", h.call(alice, http.MethodPut, fmt.Sprintf("%s/gateways/%d/connections/%d", base, gw, connID), ""), http.StatusNoContent)
 	h.id("grant", h.call(alice, http.MethodPost, base+"/grants", fmt.Sprintf(`{"principal_id":%d,"gateway_id":%d}`, bobID, gw)))
 	h.id("grant", h.call(alice, http.MethodPost, base+"/grants", fmt.Sprintf(`{"principal_id":%d,"connection_id":%d}`, bobID, connID)))
-	need("bob's credential", h.call(bob, http.MethodPut, fmt.Sprintf("%s/connections/%d/member-credential", base, connID),
-		`{"kind":"bearer","value":"bob-runtime-secret"}`), http.StatusNoContent)
 	tok := h.call(bob, http.MethodPost, fmt.Sprintf("%s/gateways/%d/tokens", base, gw), `{"name":"t"}`)
 	need("bob's gateway token", tok, http.StatusCreated)
 	token, _ := tok.body["token"].(string)
@@ -280,8 +277,23 @@ func TestM1_MemberCredentialUnderRuntimeRole(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	s := mcpSession(t, srv.URL+"/mcp/"+strings.TrimPrefix(gwURL, "https://mcpkg.test/mcp/"), token)
-	if text, failed := callTool(ctx, s, fmt.Sprintf("c%d__echo", connID), map[string]any{"text": "hi"}); failed || text != "echo: hi" {
-		t.Fatalf("NOT BUILT (M1, R1): bob's call with his own credential, as %s: %q (failed=%v); member credentials must be read inside the workspace scope", runtimeRole, text, failed)
+	tool := fmt.Sprintf("c%d__echo", connID)
+
+	// Control: while the connection is shared, bob's call works as
+	// mcpkg_app, so a failure below is about the member credential.
+	if text, failed := callTool(ctx, s, tool, map[string]any{"text": "shared"}); failed || text != "echo: shared" || up.calls("alice-shared-secret") != 1 {
+		t.Fatalf("setup: bob's call on the shared connection, as %s: %q (failed=%v)", runtimeRole, text, failed)
+	}
+
+	need("per_member", h.call(alice, http.MethodPatch, fmt.Sprintf("%s/connections/%d", base, connID), `{"credential_mode":"per_member"}`), http.StatusNoContent)
+	need("bob's credential", h.call(bob, http.MethodPut, fmt.Sprintf("%s/connections/%d/member-credential", base, connID),
+		`{"kind":"bearer","value":"bob-runtime-secret"}`), http.StatusNoContent)
+	text, failed := callTool(ctx, s, tool, map[string]any{"text": "own"})
+	if failed || text != "echo: own" || up.calls("bob-runtime-secret") != 1 {
+		t.Errorf("NOT BUILT (M1, R1): bob's call with his own credential, as %s: %q (failed=%v); the gateway must read member credentials inside the workspace scope", runtimeRole, text, failed)
+	}
+	if n := up.calls("alice-shared-secret"); n != 1 {
+		t.Errorf("M1, R1: the provider ran %d more call(s) with the shared credential after the switch to per_member", n-1)
 	}
 }
 
