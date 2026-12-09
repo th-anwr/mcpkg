@@ -420,7 +420,7 @@ func TestM1_RateLimitsOnPublicEndpoints(t *testing.T) {
 	}
 }
 
-// TestM1_AppRunsAsRuntimeRole: the whole app â€” authn, console and gateway â€”
+// TestM1_AppRunsAsRuntimeRole: the whole app — authn, console and gateway —
 // running on a connection pool that logs in as mcpkg_app, works end to end.
 // This proves the restricted role supports pooled, scoped context (handoff
 // 5.1, ADR-0009), not just that the role's attributes look right.

@@ -94,7 +94,7 @@ type Server struct {
 
 	// Per-address limits on the public, unauthenticated surfaces (handoff S4,
 	// gate TestM1_RateLimitsOnPublicEndpoints). In-memory per process; keyed by
-	// ratelimit.ClientIP, which trusts the last X-Forwarded-For hop â€” correct
+	// ratelimit.ClientIP, which trusts the last X-Forwarded-For hop — correct
 	// only while Caddy is the sole edge (issue N26 in ISSUES-NEW).
 	searchLimit *ratelimit.Limiter // /api/search: bursts of scrapers
 	startLimit  *ratelimit.Limiter // /auth/{provider}/start: sign-in brute force
@@ -586,7 +586,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	title := "Browse MCP servers"
 	if p.Query != "" {
-		title = fmt.Sprintf("Results for â€œ%sâ€", p.Query)
+		title = fmt.Sprintf("Results for “%s”", p.Query)
 	}
 	d := s.base(title, "")
 	d.Results, d.Total, d.Params, d.Query, d.Nav = res, total, p, p.Query, "search"
@@ -847,7 +847,7 @@ func (s *Server) submitPost(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.RecordSubmission(r.Context(), link, key, res.ToolID, "accepted", "")
 	t, err := s.Store.GetTool(r.Context(), res.ToolID)
 	if err == nil {
-		d.Message = fmt.Sprintf("Thanks! %s is queued for checks (health â†’ security â†’ smoke test â†’ page). Its page will be at %s/tool/%s within a few minutes.", t.Name, s.Cfg.SiteURL, t.Slug)
+		d.Message = fmt.Sprintf("Thanks! %s is queued for checks (health → security → smoke test → page). Its page will be at %s/tool/%s within a few minutes.", t.Name, s.Cfg.SiteURL, t.Slug)
 	} else {
 		d.Message = "Thanks! Your server is queued for checks."
 	}
