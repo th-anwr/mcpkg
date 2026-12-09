@@ -73,14 +73,14 @@ func staticURL(name string) string {
 
 // Server is the HTTP application.
 type Server struct {
-	Cfg      config.Config
-	Store    *store.Store
-	Resolver *submit.Resolver
-	Log      *slog.Logger
-	pages    map[string]*template.Template
-	text     *ttemplate.Template
-	Auth     *authn.Service   // nil while sign-in is off (ADR-0003)
-	Console  http.Handler     // the /api/v1/ management API; nil while sign-in is off
+	Cfg       config.Config
+	Store     *store.Store
+	Resolver  *submit.Resolver
+	Log       *slog.Logger
+	pages     map[string]*template.Template
+	text      *ttemplate.Template
+	Auth      *authn.Service // nil while sign-in is off (ADR-0003)
+	Console   http.Handler   // the /api/v1/ management API; nil while sign-in is off
 	Gateway   *gateway.Gateway
 	Catalogue *catalogue.Server
 	OAuth     *mcpauth.Server
@@ -373,7 +373,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.Gateway != nil {
 		mux.Handle("/mcp/catalogue", s.Catalogue.Handler()) // catalogue connector, before the gateway pattern
-	mux.Handle("/mcp/{gateway}", s.Gateway.Handler())   // MCP clients, with gateway tokens (ADR-0004)
+		mux.Handle("/mcp/{gateway}", s.Gateway.Handler())   // MCP clients, with gateway tokens (ADR-0004)
 	}
 	if s.OAuth != nil {
 		s.OAuth.Routes(mux)
