@@ -1,11 +1,9 @@
-//go:build acceptance
-
 package e2e
 
 // Gates for R4, R5 and R7 (per_member connections), owned by the reviewer.
-// Each one fails on main until its issue is fixed: fix the code, not the gate.
-// The reviewer removes the build tag once they pass, so they run in the go
-// job.
+// Each one failed on main until its issue was fixed. All pass since e81c145,
+// so they run in the go job and the deploy gate guards them. If one fails,
+// fix the code, not the gate.
 
 import (
 	"bytes"
