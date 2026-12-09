@@ -1,10 +1,8 @@
-//go:build acceptance
-
 package e2e
 
-// Release-blocker gates. Each one fails on main until its issue is fixed:
-// fix the code, not the gate. These gates belong to the reviewer, who moves
-// each one into the baseline go job once it passes in CI.
+// Release-blocker gates, owned by the reviewer. Each one failed on main until
+// its issue was fixed. All pass since bc0aeb1, so they run in the go job and
+// the deploy gate guards them. If one fails, fix the code, not the gate.
 
 import (
 	"bytes"

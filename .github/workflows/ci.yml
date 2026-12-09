@@ -37,6 +37,10 @@ jobs:
         run: go test ./internal/e2e
         env:
           TEST_DATABASE_URL: postgres://mcpkg:mcpkg@localhost:5432/mcpkg_test?sslmode=disable
+      # Gate TestM1_ScriptsPassShellcheck (H4): every script in scripts/ passes
+      # shellcheck at info level (errors, warnings and info; not style).
+      - name: scripts pass shellcheck
+        run: shellcheck --severity=info --format=gcc scripts/*.sh
       # Run directly: govulncheck-action re-runs setup-go and its cache restore collides with ours.
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
@@ -62,6 +66,13 @@ jobs:
         run: docker build -f sandbox/runner.Dockerfile -t mcpkg-runner:ci sandbox
       - name: egress proxy image
         run: docker build -f sandbox/proxy.Dockerfile -t mcpkg-egress-proxy:ci sandbox
+      # Gate TestM1_CaddyfileValidates (B1): Caddy accepts deploy/Caddyfile,
+      # checked with the image that deploy/docker-compose.yml runs.
+      - name: Caddyfile validates
+        run: |
+          image=$(sed -nE 's/^[[:space:]]+image:[[:space:]]*(caddy:[^[:space:]]+).*//p' deploy/docker-compose.yml | head -n 1)
+          test -n "$image"
+          docker run --rm -e DOMAIN=:80 -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$image"             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
   # Real installs in the Docker sandbox through the egress proxy, under plain
   # runc and under gVisor (the production runtime, SANDBOX_RUNTIME=runsc).
@@ -212,37 +223,6 @@ jobs:
           go test -tags acceptance ./internal/e2e -run '^TestM[0-9]_' -v -count=1 | tee acceptance.log
         env:
           TEST_DATABASE_URL: postgres://mcpkg:mcpkg@localhost:5432/mcpkg_test?sslmode=disable
-      # B1: Caddy must accept deploy/Caddyfile, checked with the image that
-      # deploy/docker-compose.yml runs. Moves into the docker job once it passes.
-      - name: Caddyfile validates
-        if: always()
-        run: |
-          image=$(sed -nE 's/^[[:space:]]+image:[[:space:]]*(caddy:[^[:space:]]+).*/\1/p' deploy/docker-compose.yml | head -n 1)
-          if [ -n "$image" ] && docker run --rm -e DOMAIN=:80 -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$image" \
-              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; then
-            echo "--- PASS: TestM1_CaddyfileValidates ($image)" >> acceptance.log
-          else
-            echo "--- FAIL: TestM1_CaddyfileValidates (${image:-no caddy image in deploy/docker-compose.yml})" >> acceptance.log
-            exit 1
-          fi
-      # H4: every script in scripts/ passes shellcheck at info level (errors,
-      # warnings and info; style suggestions don't count). Moves into the go
-      # job once it passes.
-      - name: Scripts pass shellcheck
-        if: always()
-        run: |
-          if ! command -v shellcheck >/dev/null; then
-            echo "--- FAIL: TestM1_ScriptsPassShellcheck (shellcheck is not installed)" >> acceptance.log
-            exit 1
-          fi
-          shellcheck --version | sed -n 2p
-          if shellcheck --severity=info --format=gcc scripts/*.sh > shellcheck.txt; then
-            echo "--- PASS: TestM1_ScriptsPassShellcheck" >> acceptance.log
-          else
-            cat shellcheck.txt
-            echo "--- FAIL: TestM1_ScriptsPassShellcheck ($(wc -l < shellcheck.txt) findings)" >> acceptance.log
-            exit 1
-          fi
       - name: summary
         if: always()
         run: |

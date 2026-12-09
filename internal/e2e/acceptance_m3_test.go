@@ -1,6 +1,7 @@
-//go:build acceptance
-
 package e2e
+
+// M3 owner-gateway gates, owned by the reviewer. All pass since 1dd3db2, so
+// they run in the go job and the deploy gate guards them.
 
 import (
 	"context"
