@@ -66,7 +66,10 @@ type Gateway struct {
 	limit *ratelimit.Limiter // per workspace (D02)
 }
 
-type toolsKey struct{ connection, version int64 }
+type toolsKey struct {
+	connection, version             int64
+	principalID, memberVersion      int64 // R4: per-member listings are keyed per member
+}
 
 type toolsEntry struct {
 	tools []*mcp.Tool
@@ -274,7 +277,7 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 	srv.AddTool(&mcp.Tool{Name: "search_tools", Description: "Find tools you may call through this owner gateway. " +
 		"Returns matching tool names, descriptions and input schemas; then use call_tool.", InputSchema: searchSchema}, searchHandler(tools))
 	srv.AddTool(&mcp.Tool{Name: "call_tool", Description: "Call a tool found with search_tools. Access is checked again for every call.",
-		InputSchema: callSchema}, callHandler(tools))
+		InputSchema: callSchema}, g.callHandler(tools, nil))
 	return srv
 }
 
@@ -488,9 +491,13 @@ type exposed struct {
 
 // allowedTools lists exactly the tools this caller may call, with their
 // brokered handlers. Every call is decided again at call time, so grants
-// removed after discovery still take effect (G04).
-func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection) []exposed {
+// removed after discovery still take effect (G04). members collects the
+// per_member connections the caller could use but has no credential for:
+// their real tools aren't listed (R7), a connect-first entry is shown, and
+// call_tool refuses the real names with member_connect_required.
+func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection) ([]exposed, []memberConn) {
 	var out []exposed
+	var members []memberConn
 	seen := map[string]bool{}
 	for _, conn := range conns {
 		var req policy.Request
@@ -505,6 +512,22 @@ func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection
 			continue
 		}
 		tools, err := g.upstreamTools(ctx, caller{workspaceID: c.workspaceID, principalID: c.principalID, listing: true}, conn)
+		if errors.Is(err, errNoMemberCredential) {
+			// R7: never list with the shared credential. The connect-first
+			// entry tells the member what to do; call_tool refuses the real
+			// names after its own access decision.
+			name := exposedName(conn.id, "connect_first")
+			if !seen[name] && len(seen) < maxTools {
+				seen[name] = true
+				out = append(out, exposed{tool: &mcp.Tool{
+					Name:        name,
+					Description: describe(conn.name, "Connect your own account to use this connection's tools; the shared account is never used on your behalf."),
+				}, handler: g.memberConnectHandler(c, conn)})
+				members = append(members, memberConn{workspaceID: c.workspaceID, gatewayID: c.gatewayID,
+					principalID: c.principalID, connID: conn.id})
+			}
+			continue
+		}
 		if err != nil {
 			g.logWarn("upstream tools/list failed", "connection", conn.id, "err", err)
 			continue
@@ -528,7 +551,21 @@ func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection
 			}, handler: g.handlerFor(c, conn, t.Name)})
 		}
 	}
-	return out
+	return out, members
+}
+
+// memberConn is a per_member connection the caller may use but has no
+// credential for (R7).
+type memberConn struct {
+	workspaceID, gatewayID, principalID, connID int64
+}
+
+// memberConnectHandler answers the connect-first entry: the member is told
+// to connect their own account (checked again at call time).
+func (g *Gateway) memberConnectHandler(c caller, conn connection) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
+	}
 }
 
 // serverFor builds the MCP server for one request: every allowed tool in
@@ -540,7 +577,7 @@ func (g *Gateway) serverFor(ctx context.Context, c caller) *mcp.Server {
 		g.logErr("list connections", err)
 		return srv
 	}
-	tools := g.allowedTools(ctx, c, conns)
+	tools, members := g.allowedTools(ctx, c, conns)
 	if mode != "discovery" {
 		for _, t := range tools {
 			srv.AddTool(t.tool, t.handler)
@@ -550,7 +587,7 @@ func (g *Gateway) serverFor(ctx context.Context, c caller) *mcp.Server {
 	srv.AddTool(&mcp.Tool{Name: "search_tools", Description: "Find tools you may call through this mcpkg gateway. " +
 		"Returns matching tool names, descriptions and input schemas; then use call_tool.", InputSchema: searchSchema}, searchHandler(tools))
 	srv.AddTool(&mcp.Tool{Name: "call_tool", Description: "Call a tool found with search_tools. Access is checked again for every call.",
-		InputSchema: callSchema}, callHandler(tools))
+		InputSchema: callSchema}, g.callHandler(tools, members))
 	return srv
 }
 
@@ -598,8 +635,11 @@ func searchHandler(tools []exposed) mcp.ToolHandler {
 	}
 }
 
-// callHandler routes to an allowed tool's brokered handler.
-func callHandler(tools []exposed) mcp.ToolHandler {
+// callHandler routes to an allowed tool's brokered handler. For per_member
+// connections where the caller has no credential (R7), the real tool names
+// aren't listed: a name under one of those connections is decided again at
+// call time, and refused with member_connect_required when access exists.
+func (g *Gateway) callHandler(tools []exposed, members []memberConn) mcp.ToolHandler {
 	byName := map[string]mcp.ToolHandler{}
 	for _, t := range tools {
 		byName[t.tool.Name] = t.handler
@@ -614,6 +654,26 @@ func callHandler(tools []exposed) mcp.ToolHandler {
 		}
 		h, ok := byName[in.Name]
 		if !ok {
+			for _, m := range members {
+				prefix := exposedName(m.connID, "")
+				if !strings.HasPrefix(in.Name, prefix) {
+					continue
+				}
+				tool := strings.TrimPrefix(in.Name, prefix)
+				var d policy.Decision
+				err := console.InWorkspace(ctx, g.DB, m.workspaceID, func(tx *sql.Tx) error {
+					var err error
+					d, err = console.DecideCall(ctx, tx, m.workspaceID, m.principalID, m.gatewayID, m.connID, tool, g.Now())
+					return err
+				})
+				if err != nil {
+					return errorResult("mcpkg couldn't check your access right now, so the call was not sent."), nil
+				}
+				if !d.Allowed || d.RequireApproval {
+					return errorResult("Unknown tool, or one you may not use. Use search_tools to find tools you may call."), nil
+				}
+				return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
+			}
 			return errorResult("Unknown tool, or one you may not use. Use search_tools to find tools you may call."), nil
 		}
 		if len(in.Arguments) == 0 {
@@ -678,10 +738,32 @@ func shorten(s string, n int) string {
 	return s[:n] + "…"
 }
 
+// errNoMemberCredential means a per_member listing was asked for a member
+// with no credential of their own: nothing is listed and nothing is cached
+// (R7); the caller shows the connect-first entry instead.
+var errNoMemberCredential = errors.New("gateway: member_connect_required: no member credential")
+
 // upstreamTools returns the connection's tools, cached per credential
-// version.
+// version — and, for per_member connections, per member and member-credential
+// version (R4), so one member's list is never served to another.
 func (g *Gateway) upstreamTools(ctx context.Context, c caller, conn connection) ([]*mcp.Tool, error) {
-	key := toolsKey{conn.id, conn.credVersion}
+	key := toolsKey{connection: conn.id, version: conn.credVersion}
+	if conn.credentialMode == "per_member" && c.principalID != 0 {
+		key.principalID = c.principalID
+		var mv int64
+		err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+			return tx.QueryRowContext(ctx, `SELECT version FROM member_credentials
+				WHERE workspace_id = $1 AND connection_id = $2 AND principal_id = $3`,
+				c.workspaceID, conn.id, c.principalID).Scan(&mv)
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errNoMemberCredential
+		}
+		if err != nil {
+			return nil, err
+		}
+		key.memberVersion = mv
+	}
 	g.mu.Lock()
 	e, ok := g.tools[key]
 	g.mu.Unlock()
@@ -807,6 +889,9 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			return errorResult(fmt.Sprintf("Daily limit of %d calls reached; it resets at 00:00 UTC. Ask a workspace owner or admin to raise it.", limit)), nil
 		}
 		if d.Reason == "member_connect_required" {
+			if conn.kind == upstream.Kind {
+				return errorResult("Per-member OAuth sign-in isn't available yet. An admin can switch this connection back to shared."), nil
+			}
 			return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
 		}
 		// R6: the credential decision was made inside the access-check
