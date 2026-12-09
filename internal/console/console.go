@@ -38,7 +38,7 @@ type API struct {
 	Log     *slog.Logger
 	Now     func() time.Time
 	Custody *custody.ServerKey // nil when CUSTODY_KEY is unset: credentials can't be stored
-	Broker  *broker.Broker    // ADR-0010/0015: envelope-v2 sealing for member credentials
+	Broker  *broker.Broker      // ADR-0010/0015: envelope-v2 sealing for member credentials
 	// ListTools lists a connection's upstream tools for the share dialog. The
 	// gateway provides it; nil turns the tool picker off.
 	ListTools func(ctx context.Context, workspaceID, connectionID int64) ([]ToolInfo, error)
