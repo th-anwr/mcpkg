@@ -372,7 +372,7 @@ func (a *API) upstreamCallback(w http.ResponseWriter, r *http.Request) {
 	})
 	var ae apiError
 	switch {
-	case errors.As(err, &ae) && ae.Status == http.StatusConflict:
+	case errors.As(err, &ae) && ae.code == http.StatusConflict:
 		// Nit: the per_member switch mid-flow gets its own reason instead of
 		// the generic forbidden page.
 		a.back(w, r, ws, "per_member")
