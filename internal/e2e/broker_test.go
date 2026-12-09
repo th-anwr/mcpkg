@@ -26,6 +26,7 @@ func TestBrokerV2Boundary(t *testing.T) {
 	up := newSecretUpstream(t, "v2-canary-secret")
 	w := newWorld(t, up, newSecretUpstream(t, "unused"))
 	okConn := w.connection("good", "workspace", w.aliceID, up.srv.URL)
+	w.setCredential(w.alice, okConn, "placeholder-v1") // creates the row; reshaped below
 	okGW := w.gateway(w.alice, "Good", "shared", okConn)
 	w.grant(fmt.Sprintf(`{"principal_id":%d,"gateway_id":%d}`, w.bobID, okGW))
 	w.grant(fmt.Sprintf(`{"principal_id":%d,"connection_id":%d}`, w.bobID, okConn))
