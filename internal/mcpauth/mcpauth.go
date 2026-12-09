@@ -382,35 +382,9 @@ func (s *Server) check(r *http.Request, q url.Values) authRequest {
 		a.errCode, a.errDesc = "invalid_request", "PKCE with code_challenge_method=S256 is required"
 		return a
 	}
-	pub, ok := strings.CutPrefix(a.resource, s.SiteURL+"/mcp/")
-	if !ok || pub == "" || strings.Contains(pub, "/") {
-		a.errCode, a.errDesc = "invalid_target", "resource must be an mcpkg gateway URL"
-		return a
-	}
-	// The catalogue connector has no workspace behind it: any signed-in
-	// account may use it, the consent page just names the resource
-	// (ADR-0013).
-	if pub == CatalogueResourceID {
-		a.isCatalogue = true
-		a.gatewayPublicID = pub
-		a.gatewayName = "mcpkg catalogue"
-		a.workspace = "mcpkg"
-		acct, signedIn := s.Auth.Current(r)
-		if !signedIn {
-			a.needSignIn = true
-			return a
-		}
-		a.account = acct
-		a.consentParams = map[string]string{}
-		for _, k := range []string{"response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope"} {
-			if v := q.Get(k); v != "" {
-				a.consentParams[k] = v
-			}
-		}
-		return a
-	}
-	// An owner gateway is its own OAuth resource, and only its owner may
-	// consent (ADR-0014). It needs no workspace or plan behind it here.
+	// P2: an owner gateway is its own OAuth resource, and only its owner may
+	// consent (ADR-0014). It must branch before the generic check, whose
+	// prefix cut would reject the "owner/" segment.
 	if opub, ok := strings.CutPrefix(a.resource, s.SiteURL+"/mcp/owner/"); ok && opub != "" && !strings.Contains(opub, "/") {
 		var ogID, ownerAccountID int64
 		var ogName string
@@ -439,6 +413,33 @@ func (s *Server) check(r *http.Request, q url.Values) authRequest {
 		a.gatewayPublicID = opub
 		a.gatewayName = ogName
 		a.workspace = "mcpkg"
+		a.account = acct
+		a.consentParams = map[string]string{}
+		for _, k := range []string{"response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope"} {
+			if v := q.Get(k); v != "" {
+				a.consentParams[k] = v
+			}
+		}
+		return a
+	}
+	pub, ok := strings.CutPrefix(a.resource, s.SiteURL+"/mcp/")
+	if !ok || pub == "" || strings.Contains(pub, "/") {
+		a.errCode, a.errDesc = "invalid_target", "resource must be an mcpkg gateway URL"
+		return a
+	}
+	// The catalogue connector has no workspace behind it: any signed-in
+	// account may use it, the consent page just names the resource
+	// (ADR-0013).
+	if pub == CatalogueResourceID {
+		a.isCatalogue = true
+		a.gatewayPublicID = pub
+		a.gatewayName = "mcpkg catalogue"
+		a.workspace = "mcpkg"
+		acct, signedIn := s.Auth.Current(r)
+		if !signedIn {
+			a.needSignIn = true
+			return a
+		}
 		a.account = acct
 		a.consentParams = map[string]string{}
 		for _, k := range []string{"response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "resource", "scope"} {
@@ -624,103 +625,79 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	var clientID, redirect, challenge, pub string
-	var ws, gw, principal int64
+	// P2: one DELETE returns the resource kind; branch on it. Gateway codes
+	// carry workspace/gateway/principal, catalogue and owner codes carry
+	// resource + owner_gateway_id only.
+	var clientID, redirect, challenge, resource string
+	var ws, gw, principal, ownerID sql.NullInt64
 	var expires time.Time
-	err = tx.QueryRowContext(ctx, `DELETE FROM oauth_codes c USING gateways g
-		WHERE c.code_hash = $1 AND g.workspace_id = c.workspace_id AND g.id = c.gateway_id
-		RETURNING c.client_id, c.redirect_uri, c.code_challenge, c.workspace_id, c.gateway_id, c.principal_id, c.expires_at, g.public_id`,
-		hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &ws, &gw, &principal, &expires, &pub)
+	err = tx.QueryRowContext(ctx, `DELETE FROM oauth_codes WHERE code_hash = $1
+		RETURNING client_id, redirect_uri, code_challenge, resource, workspace_id, gateway_id, principal_id, owner_gateway_id, expires_at`,
+		hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &resource, &ws, &gw, &principal, &ownerID, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
-		// Catalogue resource code (ADR-0013): no gateway row joins it.
-		err = tx.QueryRowContext(ctx, `DELETE FROM oauth_codes WHERE code_hash = $1 AND resource = 'catalogue'
-			RETURNING client_id, redirect_uri, code_challenge, expires_at`,
-			hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &expires)
+		tokenErr(w, "invalid_grant", "unknown, expired or already used code")
+		return
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if clientID != f.Get("client_id") || redirect != f.Get("redirect_uri") || !s.Now().Before(expires) {
+		tokenErr(w, "invalid_grant", "the code doesn't match this client, redirect_uri or time")
+		return
+	}
+	if !pkceOK(f.Get("code_verifier"), challenge) {
+		tokenErr(w, "invalid_grant", "code_verifier doesn't match the code_challenge")
+		return
+	}
+	var issueResource string
+	var issueOwner any
+	switch resource {
+	case "":
+		var pub string
+		var trial sql.NullTime
+		var blocks sql.NullInt64
+		var paid sql.NullTime
+		err = tx.QueryRowContext(ctx, `SELECT public_id, trial_ends_at, paid_seat_blocks, paid_until
+			FROM mcpkg_gateway_public_and_plan($1, $2)`, ws, gw).
+			Scan(&pub, &trial, &blocks, &paid)
 		if errors.Is(err, sql.ErrNoRows) {
-			tokenErr(w, "invalid_grant", "unknown, expired or already used code")
+			tokenErr(w, "invalid_grant", "the authorized gateway is gone")
 			return
 		}
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
-		if clientID != f.Get("client_id") || redirect != f.Get("redirect_uri") || !s.Now().Before(expires) {
-			tokenErr(w, "invalid_grant", "the code doesn't match this client, redirect_uri or time")
+		if f.Get("resource") != "" && f.Get("resource") != ResourceURL(s.SiteURL, pub) {
+			tokenErr(w, "invalid_target", "resource doesn't match the authorized gateway")
 			return
 		}
-		if !pkceOK(f.Get("code_verifier"), challenge) {
-			tokenErr(w, "invalid_grant", "code_verifier doesn't match the code_challenge")
-			return
-		}
+		issueResource = ""
+	case "catalogue":
 		if f.Get("resource") != "" && f.Get("resource") != CatalogueResourceURL(s.SiteURL) {
 			tokenErr(w, "invalid_target", "resource doesn't match the catalogue connector")
 			return
 		}
-		out, err := s.issue(ctx, tx, 0, clientID, nil, nil, nil, CatalogueResourceID, nil)
-		if err != nil {
+		issueResource = CatalogueResourceID
+	case "owner":
+		// P2: the presented resource must name this exact owner gateway.
+		var opub string
+		if err := tx.QueryRowContext(ctx, `SELECT mcpkg_owner_gateway_public_for_id($1)`, ownerID).Scan(&opub); err != nil {
 			s.fail(w, err)
 			return
 		}
-		if err := tx.Commit(); err != nil {
-			s.fail(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		// Owner-gateway resource code (ADR-0014).
-		var ownerID int64
-		err = tx.QueryRowContext(ctx, `DELETE FROM oauth_codes WHERE code_hash = $1 AND resource = 'owner'
-			RETURNING client_id, redirect_uri, code_challenge, owner_gateway_id, expires_at`,
-			hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &ownerID, &expires)
-		if errors.Is(err, sql.ErrNoRows) {
-			tokenErr(w, "invalid_grant", "unknown, expired or already used code")
-			return
-		}
-		if err != nil {
-			s.fail(w, err)
-			return
-		}
-		if clientID != f.Get("client_id") || redirect != f.Get("redirect_uri") || !s.Now().Before(expires) {
-			tokenErr(w, "invalid_grant", "the code doesn't match this client, redirect_uri or time")
-			return
-		}
-		if !pkceOK(f.Get("code_verifier"), challenge) {
-			tokenErr(w, "invalid_grant", "code_verifier doesn't match the code_challenge")
-			return
-		}
-		if f.Get("resource") != "" && !strings.HasPrefix(f.Get("resource"), s.SiteURL+"/mcp/owner/") {
+		if f.Get("resource") != "" && f.Get("resource") != OwnerResourceURL(s.SiteURL, opub) {
 			tokenErr(w, "invalid_target", "resource doesn't match the owner gateway")
 			return
 		}
-		out, err := s.issue(ctx, tx, 0, clientID, nil, nil, nil, "owner", ownerID)
-		if err != nil {
-			s.fail(w, err)
-			return
-		}
-		if err := tx.Commit(); err != nil {
-			s.fail(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, out)
+		issueResource = "owner"
+		issueOwner = ownerID
+	default:
+		tokenErr(w, "invalid_grant", "unknown code kind")
 		return
 	}
-	switch {
-	case err != nil:
-		s.fail(w, err)
-		return
-	case clientID != f.Get("client_id") || redirect != f.Get("redirect_uri") || !s.Now().Before(expires):
-		tokenErr(w, "invalid_grant", "the code doesn't match this client, redirect_uri or time")
-		return
-	case !pkceOK(f.Get("code_verifier"), challenge):
-		tokenErr(w, "invalid_grant", "code_verifier doesn't match the code_challenge")
-		return
-	case f.Get("resource") != "" && f.Get("resource") != ResourceURL(s.SiteURL, pub):
-		tokenErr(w, "invalid_target", "resource doesn't match the authorized gateway")
-		return
-	}
-	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal, "", nil)
+	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal, issueResource, issueOwner)
 	if err != nil {
 		s.fail(w, err)
 		return
