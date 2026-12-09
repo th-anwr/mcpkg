@@ -807,6 +807,9 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			return errorResult(fmt.Sprintf("Daily limit of %d calls reached; it resets at 00:00 UTC. Ask a workspace owner or admin to raise it.", limit)), nil
 		}
 		if d.Reason == "member_connect_required" {
+			if conn.kind == upstream.Kind {
+				return errorResult("Per-member OAuth sign-in isn't available yet. An admin can switch this connection back to shared."), nil
+			}
 			return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
 		}
 		// R6: the credential decision was made inside the access-check

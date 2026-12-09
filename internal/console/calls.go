@@ -185,11 +185,17 @@ func (a *API) setConnectionMode(w http.ResponseWriter, r *http.Request, acct aut
 			return err
 		}
 		// R2: provider OAuth connections have no per-member sign-in yet, so
-		// they cannot switch to per_member.
+		// they cannot switch to per_member. A connection without any
+		// credential at all can't either: switching first and connecting
+		// later would let provider OAuth become the "member" account.
 		if in.CredentialMode == "per_member" {
 			var kind string
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(cc.kind, '') FROM connection_credentials cc
-				WHERE cc.workspace_id = $1 AND cc.connection_id = $2`, m.WorkspaceID, cid).Scan(&kind); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			err := tx.QueryRowContext(ctx, `SELECT COALESCE(cc.kind, '') FROM connection_credentials cc
+				WHERE cc.workspace_id = $1 AND cc.connection_id = $2`, m.WorkspaceID, cid).Scan(&kind)
+			if errors.Is(err, sql.ErrNoRows) {
+				return apiError{http.StatusConflict, "store a credential for this connection first, then switch it to per_member"}
+			}
+			if err != nil {
 				return err
 			}
 			if kind == upstream.Kind {
