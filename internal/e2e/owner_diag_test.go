@@ -34,6 +34,10 @@ func TestOwnerGatewayStopsListingAfterRemoval(t *testing.T) {
 
 	// Write an owner token directly, like the gate's fallback helper.
 	token := "mcpkg_oat_diag" + pub
+	if _, err := w.h.store.DB.ExecContext(ctx, `INSERT INTO oauth_clients (client_id, client_name, redirect_uris)
+		VALUES ('diag', 'diag', ARRAY['http://127.0.0.1:9/cb']) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.h.store.DB.ExecContext(ctx, `INSERT INTO oauth_tokens (client_id, resource, owner_gateway_id, access_hash, refresh_hash, access_expires_at, refresh_expires_at)
 		SELECT 'diag', 'owner', id, decode(md5($1), 'hex'), decode(md5($1), 'hex'), now() + interval '15 minutes', now() + interval '1 day'
 		FROM owner_gateways WHERE public_id = $2`, token, pub); err != nil {
