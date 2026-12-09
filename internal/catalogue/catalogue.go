@@ -98,7 +98,7 @@ func (s *Server) search(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 	}
 	q := strings.TrimSpace(in.Query)
 	if q == "" {
-		return mcp.NewTextResult("give a query to search for, e.g. {\"query\": \"github\"}"), nil
+		return textResult("give a query to search for, e.g. {\"query\": \"github\"}"), nil
 	}
 	if len(q) > 200 {
 		q = q[:200]
@@ -123,13 +123,13 @@ func (s *Server) search(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Cal
 		return nil, err
 	}
 	if len(out) == 0 {
-		return mcp.NewTextResult(fmt.Sprintf("no catalogue entries matched %q", q)), nil
+		return textResult(fmt.Sprintf("no catalogue entries matched %q", q)), nil
 	}
 	b, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return nil, err
 	}
-	return mcp.NewTextResult(string(b)), nil
+	return textResult(string(b)), nil
 }
 
 func (s *Server) one(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -139,12 +139,12 @@ func (s *Server) one(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallTo
 	}
 	t, err := store.New(s.DB).GetToolBySlug(ctx, strings.TrimSpace(in.Name))
 	if errors.Is(err, sql.ErrNoRows) {
-		return mcp.NewTextResult("no catalogue entry named " + strconvQuote(in.Name)), nil
+		return textResult("no catalogue entry named " + strconvQuote(in.Name)), nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return mcp.NewTextResult(fmt.Sprintf("%s (%s)\n%s\nhomepage: %s\nrepository: %s\nversion: %s",
+	return textResult(fmt.Sprintf("%s (%s)\n%s\nhomepage: %s\nrepository: %s\nversion: %s",
 		t.Name, t.Title, truncate(t.Description, 500), t.WebsiteURL, t.RepoURL, t.Version)), nil
 }
 
@@ -156,7 +156,7 @@ func (s *Server) install(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	st := store.New(s.DB)
 	t, err := st.GetToolBySlug(ctx, strings.TrimSpace(in.Name))
 	if errors.Is(err, sql.ErrNoRows) {
-		return mcp.NewTextResult("no catalogue entry named " + strconvQuote(in.Name)), nil
+		return textResult("no catalogue entry named " + strconvQuote(in.Name)), nil
 	}
 	if err != nil {
 		return nil, err
@@ -166,7 +166,11 @@ func (s *Server) install(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	if err != nil {
 		return nil, err
 	}
-	return mcp.NewTextResult(string(b)), nil
+	return textResult(string(b)), nil
+}
+
+func textResult(s string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
 }
 
 func decodeArgs(req *mcp.CallToolRequest, v any) error {
@@ -186,5 +190,5 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return s[:n] + "â€¦"
 }
