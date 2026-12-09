@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/mcpkg/mcpkg/internal/authn"
+	"github.com/mcpkg/mcpkg/internal/broker"
 	"github.com/mcpkg/mcpkg/internal/config"
 	"github.com/mcpkg/mcpkg/internal/console"
 	"github.com/mcpkg/mcpkg/internal/custody"
@@ -301,6 +302,17 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Console = api
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 			s.Gateway.SiteURL = cfg.SiteURL
+			// ADR-0010: envelope-v2 credentials unwrap through the broker's
+			// key service. BROKER_KEY_MASTER is the dev software service;
+			// production gets the managed KMS adapter (Validate refuses the
+			// dev key on https sites).
+			if cfg.BrokerKeyMaster != "" {
+				if sw, err := custody.NewSoftwareKeys(cfg.BrokerKeyMaster); err == nil {
+					s.Gateway.Broker = broker.New(st.DB, sw, key, log)
+				} else {
+					return nil, err
+				}
+			}
 			api.ListTools = s.Gateway.ToolInfos
 			api.HTTP = s.Gateway.HTTP // upstream OAuth sign-in goes through the same egress guard (ADR-0008)
 			s.OAuth = mcpauth.New(st.DB, s.Auth, cfg.SiteURL, log, s.renderConsent)
