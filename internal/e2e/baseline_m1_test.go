@@ -524,6 +524,20 @@ func tableExists(t *testing.T, conn *sql.DB, table string) bool {
 	return ok
 }
 
+// hasUniqueOn reports whether table has a unique index (a primary key
+// counts) on exactly these columns, given sorted and comma-separated.
+func hasUniqueOn(t *testing.T, conn *sql.DB, table, columns string) bool {
+	t.Helper()
+	var n int
+	if err := conn.QueryRowContext(context.Background(), `SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+		WHERE c.relname = $1 AND c.relnamespace = 'public'::regnamespace AND i.indisunique
+		AND (SELECT string_agg(a.attname, ',' ORDER BY a.attname) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum = ANY(i.indkey)) = $2`,
+		table, columns).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n > 0
+}
+
 // oauthToken runs the MCP OAuth flow (ADR-0005) through the real consent page
 // for who and resource, and returns the token endpoint's JSON answer.
 func (a *webApp) oauthToken(who, resource string) map[string]any {
