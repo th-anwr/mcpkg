@@ -76,6 +76,12 @@ type toolsEntry struct {
 // caller is an authenticated gateway token.
 type caller struct {
 	workspaceID, gatewayID, principalID, tokenID int64
+	// memberCredential is decided once, inside the access-check transaction:
+	// a per_member call dials with the member's own credential or fails; it
+	// never falls back to the shared one (R6). listing marks tool discovery,
+	// which is allowed a different credential rule than calls.
+	memberCredential bool
+	listing          bool
 }
 
 type callerKey struct{}
@@ -246,7 +252,7 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 			continue
 		}
 		for _, conn := range conns {
-			ts, err := g.upstreamTools(ctx, caller{workspaceID: wsID}, conn)
+			ts, err := g.upstreamTools(ctx, caller{workspaceID: wsID, principalID: c.principalID, listing: true}, conn)
 			if err != nil {
 				continue
 			}
@@ -498,7 +504,7 @@ func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection
 			g.logErr("load access", err)
 			continue
 		}
-		tools, err := g.upstreamTools(ctx, c, conn)
+		tools, err := g.upstreamTools(ctx, caller{workspaceID: c.workspaceID, principalID: c.principalID, listing: true}, conn)
 		if err != nil {
 			g.logWarn("upstream tools/list failed", "connection", conn.id, "err", err)
 			continue
@@ -642,7 +648,7 @@ func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID int64
 	case !hasCredential || status != "ready":
 		return nil, console.ErrNotReady
 	}
-	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID}, conn)
+	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID, listing: true}, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -793,6 +799,13 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 		if d.Reason == "member_connect_required" {
 			return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
 		}
+		// R6: the credential decision was made inside the access-check
+		// transaction. An admitted per_member call dials with the member's
+		// own credential — decided here, never re-derived in the dial, and
+		// never falling back to the shared credential.
+		if conn.credentialMode == "per_member" {
+			c.memberCredential = true
+		}
 		if !d.Allowed {
 			return errorResult("Access denied (" + d.Reason + "). Ask a workspace owner or admin for access."), nil
 		}
@@ -865,14 +878,20 @@ func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refre
 		}
 	} else {
 		// ADR-0010: the broker decrypts and applies the credential; the
-		// plaintext never reaches the gateway. ADR-0015: on a per_member
-		// connection the caller's own credential is used when it exists.
-		// Without one, only discovery reaches here (the call path refuses
-		// with member_connect_required before dispatch): the tool list is
-		// served with the shared credential so the member sees what they
-		// could use, but no tool is ever invoked with it.
+		// plaintext never reaches the gateway.
 		bc := conn.toBroker()
-		if conn.credentialMode == "per_member" {
+		switch {
+		case c.memberCredential:
+			// R6: decided once inside the access-check transaction. The
+			// member row may have gone since; the broker then fails and the
+			// call is refused — there is no fallback to the shared
+			// credential.
+			bc.UseMember = true
+			bc.PrincipalID = c.principalID
+		case c.listing && conn.credentialMode == "per_member":
+			// Discovery only (R7 reworks this): list with the member's own
+			// credential when it exists, else with the shared one for tool
+			// metadata only. Calls never take this path.
 			var has bool
 			if err := g.DB.QueryRowContext(ctx, `SELECT mcpkg_member_credential_exists($1, $2, $3)`,
 				c.workspaceID, conn.id, c.principalID).Scan(&has); err == nil && has {
