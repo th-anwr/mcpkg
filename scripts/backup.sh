@@ -31,9 +31,19 @@ docker compose -f deploy/docker-compose.yml --env-file .env exec -T db pg_dump -
 [ -s "$FILE" ] || { echo "backup failed: $FILE is empty" >&2; false; }
 trap - ERR
 echo "wrote $FILE ($(du -h "$FILE" | cut -f1))"
-if [ -n "${S3_BUCKET:-}" ]; then
-  aws s3 cp "$FILE" "s3://$S3_BUCKET/mcpkg/$(basename "$FILE")" --storage-class STANDARD_IA
+if [ -n "${S3_BUCKET:-}" ] || [ -n "${BACKUP_S3_URL:-}" ]; then
+  if [ -n "${BACKUP_S3_URL:-}" ]; then
+    aws s3 cp "$FILE" "$BACKUP_S3_URL/$(basename "$FILE")" --storage-class STANDARD_IA
+  else
+    aws s3 cp "$FILE" "s3://$S3_BUCKET/mcpkg/$(basename "$FILE")" --storage-class STANDARD_IA
+  fi
 fi
+# ADR-0012: a second-provider copy via rsync, when configured.
+if [ -n "${BACKUP_RSYNC_HOST:-}" ]; then
+  rsync -a "$FILE" "$BACKUP_RSYNC_HOST/mcpkg/$(basename "$FILE")"
+fi
+# Record the backup age for scripts/alerts.sh.
+date +%s > backups/last-backup.ts
 # Keep the newest $KEEP local backups; empty files left by older versions of this script go too.
 find backups -name 'mcpkg-*.sql.gz' -type f -empty -delete
 find backups -name 'mcpkg-*.sql.gz' -type f | sort | head -n -"$KEEP" | xargs -r rm -f

@@ -982,6 +982,27 @@ Still open: copy each dump off AWS (the 2026-11-11 suspension notes already ask 
 The log stays on the core as Docker's log (3 files of 20 MB, N43).
 
 The risk is low. Codes are single-use, expire in 10 minutes, and need the PKCE verifier or a client secret to redeem. But reading the log during that window is enough to race the client, and handoff rev 1.5 section 3 requires these values to stay out of logs. Not patched (reviewer role). The fix belongs to M1: filter `request>uri` and `resp_headers>Location`, or skip those paths. `TestM1_CaddyKeepsOAuthCodesOutOfLogs` (`docs/ACCEPTANCE.md`) fails until it is fixed. Afterwards, check on staging that the log has no `code=`.
+### N46 (Medium): external alerts and restore drill now exist (M1, ADR-0012)
+
+`scripts/alerts.sh` sends one message per alert transition to the
+owner-controlled `ALERT_URL` (Bearer `ALERT_TOKEN` optional) and exits non-zero
+when an alert fires, so `push.sh` can refuse to run on a degraded box. Checks:
+`/healthz`, disk at 80%, backup age over 26 hours, queued jobs stuck over an
+hour, dead jobs, certificate expiring within 20 days. Dedupe state lives in
+`/var/lib/mcpkg/alerts.state`; a still-failing alert repeats every
+`ALERT_REPEAT_HOURS` (default 6).
+
+`scripts/backup.sh` now also takes `BACKUP_S3_URL` (a full s3:// URI) and
+`BACKUP_RSYNC_HOST` (a second-provider copy), and writes
+`backups/last-backup.ts` for the backup-age check.
+
+`scripts/restore-drill.sh` restores the newest off-host dump into a throwaway
+Postgres, applies the migrations, and runs the canary queries (non-empty
+`tools`, migrations count). The owner runs it after major deploys and records
+the RPO/RTO times here.
+
+Runbook: on a red alert, contain first (stop workers, free disk, rotate
+credentials per the alert name), then record the recovery in this file.
 
 ### N45 (Medium): the restricted runtime role needs its password and two database URLs on deploy (M1, ADR-0009)
 
