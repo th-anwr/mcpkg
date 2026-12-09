@@ -15,6 +15,7 @@ import (
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/custody"
 	"github.com/mcpkg/mcpkg/internal/policy"
+	"github.com/mcpkg/mcpkg/internal/upstream"
 )
 
 // Credentials, gateway tokens and usage (ADR-0004).
@@ -182,6 +183,18 @@ func (a *API) setConnectionMode(w http.ResponseWriter, r *http.Request, acct aut
 	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
 		if err := a.mayManageConnection(ctx, tx, m, cid); err != nil {
 			return err
+		}
+		// R2: provider OAuth connections have no per-member sign-in yet, so
+		// they cannot switch to per_member.
+		if in.CredentialMode == "per_member" {
+			var kind string
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(cc.kind, '') FROM connection_credentials cc
+				WHERE cc.workspace_id = $1 AND cc.connection_id = $2`, m.WorkspaceID, cid).Scan(&kind); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if kind == upstream.Kind {
+				return apiError{http.StatusConflict, "per-member OAuth sign-in isn't built yet: this connection stays shared"}
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE connections SET credential_mode = $3, version = version + 1
 			WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, cid, in.CredentialMode); err != nil {
