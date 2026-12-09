@@ -39,7 +39,6 @@ CREATE POLICY owner_gateway_connections_tenant ON owner_gateway_connections FOR 
 ALTER TABLE owner_gateways ENABLE ROW LEVEL SECURITY; -- no tenant policy: only SECURITY DEFINER helpers read it
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON gateway_workspaces, owner_gateway_connections TO mcpkg_tenant;
-GRANT USAGE, SELECT ON SEQUENCE gateway_workspaces_owner_gateway_id_seq TO mcpkg_tenant;
 -- owner_gateways DML for the runtime role comes from the migration 013
 -- default privileges; the tenant role gets none.
 
