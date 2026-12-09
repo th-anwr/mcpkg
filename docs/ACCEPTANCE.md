@@ -60,8 +60,8 @@ Status is against `main` at `0b09a7d` (release v0.1.20).
 | `TestM2_CatalogueConnector` | `/mcp/catalogue` answers 401 with its resource metadata. A person with no workspace can authorize it. It lists `catalogue_search`, `catalogue_server` and `catalogue_install`, and search works. | 7, F3 | Passing (baseline go job) |
 | `TestM3_OwnerGatewaySchema` | `owner_gateways` is unique on `owner_account_id`, and `gateway_workspaces` on `(owner_gateway_id, workspace_id)`. `owner_gateway_connections` exists. The legacy `gateways` table gets no unique owner constraint. | 5.3 | Passing (baseline go job) |
 | `TestM3_OwnerGatewayEndpoint` | Two racing `POST /api/v1/me/owner-gateway` calls give one gateway. `/mcp/owner/{public_id}` is its own OAuth resource. A legacy gateway token is refused there. | 5.3, 7 | Passing (baseline go job) |
-| `TestM4_CredentialModeSchema` | `connections.credential_mode` defaults to `shared` and is checked to `shared` or `per_member`. `member_credentials` is keyed on `(connection_id, principal_id)`, has row-level security with a policy, and has composite foreign keys to connections and principals. | 5.2 | Not built |
-| `TestM4_MissingMemberCredentialNeverFallsBack` | In `per_member` mode, a member without a credential gets `member_connect_required`, and the provider is never called with the shared credential. | 2, 5.2 | Not built |
+| `TestM4_CredentialModeSchema` | `connections.credential_mode` defaults to `shared` and is checked to `shared` or `per_member`. `member_credentials` is keyed on `(connection_id, principal_id)`, has row-level security with a policy, and has composite foreign keys to connections and principals. | 5.2 | Passing (baseline go job) |
+| `TestM4_MissingMemberCredentialNeverFallsBack` | In `per_member` mode, a member without a credential gets `member_connect_required`, and the provider is never called with the shared credential. | 2, 5.2 | Passing (baseline go job) |
 
 ## Existing tests for other handoff 14 cases
 
