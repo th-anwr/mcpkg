@@ -40,7 +40,7 @@ import (
 const (
 	AccessPrefix  = "mcpkg_oat_"
 	refreshPrefix = "mcpkg_ort_"
-	accessTTL     = time.Hour
+	accessTTL     = 15 * time.Minute // handoff S5: down from one hour; refresh rotation is the long-lived path
 	refreshTTL    = 30 * 24 * time.Hour
 	codeTTL       = 10 * time.Minute
 	scope         = "mcp"
