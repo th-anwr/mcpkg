@@ -73,9 +73,11 @@ func TestM2_CatalogueConnector(t *testing.T) {
 		t.Errorf("catalogue_search failed: %s", text)
 	}
 }
-: a regression on any of
+// M1 acceptance gates, kept in the normal test run: a regression on any of
 // these fails the go job and the deploy gate. They moved out of the
-// acceptance-tagged file once they passed on main (handoff rule). M3-M4 gates stay in acceptance_test.go until they pass.
+// acceptance-tagged file once they passed on main (handoff rule). M3-M4 gates
+// stay in acceptance_test.go until they pass.
+
 // runtimeRole is the database role that the web, scheduler and worker
 // processes log in as after M1 (handoff 5.1). Migrations create it, and deploy
 // sets its password. Change the name here if the M1 ADR picks another.
