@@ -249,7 +249,8 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 }
 
 // Handler authenticates, then hands the request to a stateless MCP server
-// built for this caller.func (g *Gateway) Handler() http.Handler {
+// built for this caller.
+func (g *Gateway) Handler() http.Handler {
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		c, ok := r.Context().Value(callerKey{}).(caller)
 		if !ok {
