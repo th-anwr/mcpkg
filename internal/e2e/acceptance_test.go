@@ -4,7 +4,9 @@ package e2e
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +14,7 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -23,6 +26,9 @@ import (
 
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/console"
+	"github.com/mcpkg/mcpkg/internal/custody"
+	"github.com/mcpkg/mcpkg/internal/egress"
+	"github.com/mcpkg/mcpkg/internal/gateway"
 )
 
 // Milestone acceptance gates (M1 to M4) from the rev 1.5 implementation
@@ -415,6 +421,89 @@ func TestM4_MissingMemberCredentialNeverFallsBack(t *testing.T) {
 	}
 	if up.calls.Load() != before {
 		t.Error("the provider ran a call for bob with alice's shared credential")
+	}
+}
+
+// TestM1_AppRunsAsRuntimeRole: the whole app — authn, console and gateway —
+// running on a connection pool that logs in as mcpkg_app, works end to end.
+// This proves the restricted role supports pooled, scoped context (handoff
+// 5.1, ADR-0009), not just that the role's attributes look right.
+func TestM1_AppRunsAsRuntimeRole(t *testing.T) {
+	conn := testDB(t)
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, `ALTER ROLE `+runtimeRole+` LOGIN PASSWORD 'acceptance'`); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(runtimeRole, "acceptance")
+	rt, err := sql.Open("postgres", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	rt.SetMaxOpenConns(4)
+
+	// authn + console on the runtime pool, with custody configured so
+	// credentials can be sealed through the console API.
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	key, err := custody.NewServerKey(base64.StdEncoding.EncodeToString(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := authn.DBStore{DB: rt}
+	auth := authn.New([]*authn.Provider{authn.GitHub("id", "secret")}, store, "https://mcpkg.test", "key", nil)
+	api := console.New(rt, auth, "https://mcpkg.test", quietLog())
+	api.Custody = key
+	h := &consoleHarness{t: t, api: api, store: store}
+	alice := h.signIn("alice-runtime")
+
+	ws := h.call(alice, http.MethodPost, "/api/v1/workspaces", `{"name":"Acme"}`)
+	if ws.code != http.StatusCreated {
+		t.Fatalf("create workspace as %s: HTTP %d %v", runtimeRole, ws.code, ws.body)
+	}
+	base := "/api/v1/workspaces/" + ws.body["id"].(string)
+	me := h.call(alice, http.MethodGet, "/api/v1/me", "")
+	list, _ := me.body["workspaces"].([]any)
+	if me.code != http.StatusOK || len(list) != 1 {
+		t.Fatalf("me as %s: HTTP %d %v", runtimeRole, me.code, me.body)
+	}
+
+	// Connection: created through the API with a public-looking endpoint, then
+	// pointed at the loopback test upstream directly, because the API refuses
+	// loopback endpoints; everything else goes through the app under the
+	// runtime role.
+	up := newSecretUpstream(t, "runtime-secret")
+	connID := h.id("connection", h.call(alice, http.MethodPost, base+"/connections",
+		`{"name":"echo","endpoint_url":"https://api.example.com/mcp","scope":"workspace"}`))
+	if _, err := conn.ExecContext(ctx, `UPDATE connections SET endpoint_url = $1 WHERE id = $2`, up.srv.URL, connID); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("credential", h.call(alice, http.MethodPut, fmt.Sprintf("%s/connections/%d/credential", base, connID),
+		`{"kind":"bearer","value":"runtime-secret"}`), http.StatusNoContent)
+	gw := h.id("gateway", h.call(alice, http.MethodPost, base+"/gateways", `{"name":"Team","kind":"shared"}`))
+	h.expect("select connection", h.call(alice, http.MethodPut, fmt.Sprintf("%s/gateways/%d/connections/%d", base, gw, connID), ""), http.StatusNoContent)
+	tok := h.call(alice, http.MethodPost, fmt.Sprintf("%s/gateways/%d/tokens", base, gw), `{"name":"t"}`)
+	token, _ := tok.body["token"].(string)
+	if tok.code != http.StatusCreated || token == "" {
+		t.Fatalf("gateway token as %s: HTTP %d %v", runtimeRole, tok.code, tok.body)
+	}
+
+	// Gateway on the runtime pool, calling the secret upstream.
+	pool := x509.NewCertPool()
+	pool.AddCert(up.srv.Certificate())
+	g := gateway.New(rt, key, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}), quietLog())
+	mux := http.NewServeMux()
+	mux.Handle("/mcp/{gateway}", g.Handler())
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	endpoint := srv.URL + "/mcp/" + strings.TrimPrefix(tok.body["url"].(string), "https://mcpkg.test/mcp/")
+	s := mcpSession(t, endpoint, token)
+	if text, failed := callTool(ctx, s, fmt.Sprintf("c%d__echo", connID), map[string]any{"text": "hi"}); failed || text != "echo: hi" {
+		t.Fatalf("call as %s: %q (failed=%v)", runtimeRole, text, failed)
 	}
 }
 

@@ -12,6 +12,10 @@ import (
 // except secrets, which are optional (features degrade gracefully without them).
 type Config struct {
 	DatabaseURL string
+	// MigratorDatabaseURL is the owner/superuser connection used only by the
+	// migrate step (ADR-0009). It defaults to DATABASE_URL for local
+	// development; production points DATABASE_URL at the mcpkg_app role.
+	MigratorDatabaseURL string
 
 	SiteName      string // shown in the header and page titles
 	SiteURL       string // absolute base URL, used in manifests and badges
@@ -75,11 +79,12 @@ type Config struct {
 // Load reads the environment.
 func Load() Config {
 	c := Config{
-		DatabaseURL:   env("DATABASE_URL", DefaultDatabaseURL),
-		SiteName:      env("SITE_NAME", "mcpkg"),
-		SiteURL:       strings.TrimRight(env("SITE_URL", "http://localhost:8080"), "/"),
-		MetaNamespace: env("META_NAMESPACE", "dev.mcpkg"),
-		ContactEmail:  os.Getenv("CONTACT_EMAIL"),
+		DatabaseURL:         env("DATABASE_URL", DefaultDatabaseURL),
+		MigratorDatabaseURL: env("MIGRATOR_DATABASE_URL", env("DATABASE_URL", DefaultDatabaseURL)),
+		SiteName:            env("SITE_NAME", "mcpkg"),
+		SiteURL:             strings.TrimRight(env("SITE_URL", "http://localhost:8080"), "/"),
+		MetaNamespace:       env("META_NAMESPACE", "dev.mcpkg"),
+		ContactEmail:        os.Getenv("CONTACT_EMAIL"),
 
 		RegistryURL:  strings.TrimRight(env("REGISTRY_URL", "https://registry.modelcontextprotocol.io"), "/"),
 		GitHubAPI:    strings.TrimRight(env("GITHUB_API", "https://api.github.com"), "/"),
@@ -130,6 +135,16 @@ func Load() Config {
 	}
 	c.UserAgent = env("USER_AGENT", c.SiteName+"-indexer/0.1 ("+contact+")")
 	return c
+}
+
+// MigratorURL returns the connection the migrate step must use: the owner
+// credentials when configured, otherwise DATABASE_URL (local development,
+// where the app and the migrator share one role).
+func (c Config) MigratorURL() string {
+	if c.MigratorDatabaseURL != "" {
+		return c.MigratorDatabaseURL
+	}
+	return c.DatabaseURL
 }
 
 // DefaultDatabaseURL is the local-development database. Production must set its own.

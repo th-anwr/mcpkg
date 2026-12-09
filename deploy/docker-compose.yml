@@ -56,6 +56,11 @@ services:
     restart: "no"
     depends_on:
       db: { condition: service_healthy }
+    # ADR-0009: migrations run as the owner role, not the restricted runtime
+    # role. MIGRATOR_DATABASE_URL defaults to DATABASE_URL in the app config.
+    environment:
+      <<: *env
+      MIGRATOR_DATABASE_URL: ${MIGRATOR_DATABASE_URL:-${DATABASE_URL}}
 
   web:
     <<: *app

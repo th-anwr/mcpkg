@@ -50,6 +50,7 @@ Status is against `main` at `0b09a7d` (release v0.1.20).
 | Gate | Contract | Handoff | Status |
 |---|---|---|---|
 | `TestM1_RuntimeRoleIsRestricted` | The app logs in as `mcpkg_app`. That role is not a superuser and has no BYPASSRLS, CREATEROLE or CREATEDB. It owns nothing, can't create objects in `public`, and is a member of `mcpkg_tenant`. With no workspace scope it sees no tenant rows, even after `RESET ROLE`. It can't change the schema or switch to the owner role. | 5.1, runtime roles | Not built: the app logs in as `mcpkg`, a superuser |
+| `TestM1_AppRunsAsRuntimeRole` | The whole app — authn, console and gateway — running on an `mcpkg_app` connection pool works end to end: sign-in, workspace create/list, invite accept, gateway token and a provider call (ADR-0009). | 5.1, pooled context | Added by ADR-0009 |
 | `TestM1_AccessTokensLastFifteenMinutes` | MCP access tokens last at most 900 seconds. | 5.2, S5 | Not built: they last 3600 seconds |
 | `TestM1_RateLimitsOnPublicEndpoints` | One address gets HTTP 429 within 300 requests to `/api/search` and within 120 to `/auth/github/start`. | 6, S4 | Not built |
 | `TestM1_CaddyKeepsOAuthCodesOutOfLogs` | The Caddy config keeps callback query strings and `Location` headers (which carry codes and states) out of the access log. | 3, credential ingress | Not built (N44) |

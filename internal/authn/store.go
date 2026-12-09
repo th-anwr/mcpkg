@@ -23,12 +23,14 @@ type Store interface {
 type DBStore struct{ DB *sql.DB }
 
 // UpsertAccount finds or creates the account for (provider, subject) and
-// refreshes its name and verified email.
+// refreshes its name and verified email. Runs through the SECURITY DEFINER
+// helper mcpkg_account_upsert (ADR-0009): accounts is row-level secured and
+// the runtime role has no workspace scope here.
 func (d DBStore) UpsertAccount(ctx context.Context, id Identity) (Account, error) {
 	a := Account{IDP: id.IDP}
-	err := d.DB.QueryRowContext(ctx, `INSERT INTO accounts (idp, subject, email, display_name) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (idp, subject) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name
-		RETURNING id, email, display_name`, id.IDP, id.Subject, id.Email, id.Name).Scan(&a.ID, &a.Email, &a.Name)
+	err := d.DB.QueryRowContext(ctx,
+		`SELECT id, email, display_name FROM mcpkg_account_upsert($1, $2, $3, $4)`,
+		id.IDP, id.Subject, id.Email, id.Name).Scan(&a.ID, &a.Email, &a.Name)
 	return a, err
 }
 
@@ -43,9 +45,8 @@ func (d DBStore) CreateSession(ctx context.Context, accountID int64, tokenHash [
 
 func (d DBStore) SessionAccount(ctx context.Context, tokenHash []byte, now time.Time) (Account, error) {
 	var a Account
-	err := d.DB.QueryRowContext(ctx, `SELECT a.id, a.idp, a.email, a.display_name
-		FROM sessions s JOIN accounts a ON a.id = s.account_id
-		WHERE s.token_hash = $1 AND s.expires_at > $2`, tokenHash, now).Scan(&a.ID, &a.IDP, &a.Email, &a.Name)
+	err := d.DB.QueryRowContext(ctx, `SELECT id, idp, email, display_name FROM mcpkg_session_account($1, $2)`,
+		tokenHash, now).Scan(&a.ID, &a.IDP, &a.Email, &a.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNoSession
 	}

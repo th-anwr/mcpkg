@@ -8,21 +8,21 @@ No secrets, account IDs or private keys belong in this file: the repository is p
 
 | Date (UTC) | Release | Boxes | Run from | Result |
 |---|---|---|---|---|
-| 2026-11-11 09:42 | `v0.1.0` (`a6dab94`) | core t4g.small on-demand, 2 × c7a.xlarge spot workers | Windows 11, Git Bash | Up. Needed four manual workarounds (N15 to N18). |
+| 2026-11-11 09:42 | `v0.1.0` (`a6dab94`) | core t4g.small on-demand, 2 Ã— c7a.xlarge spot workers | Windows 11, Git Bash | Up. Needed four manual workarounds (N15 to N18). |
 | 2026-11-11 10:44 | `v0.1.1` (`d0a207c`) | core only | Windows 11, Git Bash | Up on the first try with no workarounds. Database container untouched. |
 | 2026-11-11 11:45 | `v0.1.2` (`fe01f26`, PR #2) | core and the remaining spot worker, in parallel | Windows 11, Git Bash | Up. Fixes N22, N20 and N24, all verified in production (see below). 328 wrongly failed tools re-queued. |
 | 2026-11-11 12:32 | `v0.1.3` (`19fd7b8`) | core and the worker, in parallel | Windows 11, Git Bash | Up. Fixes N25, verified in production (see below). 355 `install_failed` tools queued for a new smoke test. |
 | 2026-11-23 20:53 | `v0.1.3`, restored from snapshot | core only; no workers yet | Windows 11, Git Bash | Up. AWS had suspended the account (identity verification) and terminated both boxes; the core was relaunched from AWS's snapshot of its disk. See "Account suspension and restore". |
 | 2026-11-24 10:53 | `v0.1.4` (`8c7ae64`) | core only; spot workers refused (N30) | Windows 11, Git Bash | Core up. Ships N26, N28 and N29. 9,330 jobs the full disk killed re-queued, plus 173 more `install_failed` smoke tests. No workers, so security and smoke are paused. See "`v0.1.4` deploy". |
 | 2026-11-24 12:40 | `v0.1.5` (`5de9310`) | core only; still no workers (N30) | Windows 11, Git Bash | Up. Fixes N31 and N32, both verified in production. Database container untouched. See "`v0.1.5` deploy". |
-| 2026-12-01 08:05 | `v0.1.5` (`5de9310`) | 2 × c7a.xlarge spot workers, both in us-east-1a | Windows 11, Git Bash | Up. AWS accepts spot launches again (N30). Both workers took security and smoke jobs within a minute. See "Workers back". |
+| 2026-12-01 08:05 | `v0.1.5` (`5de9310`) | 2 Ã— c7a.xlarge spot workers, both in us-east-1a | Windows 11, Git Bash | Up. AWS accepts spot launches again (N30). Both workers took security and smoke jobs within a minute. See "Workers back". |
 | 2026-12-01 09:37 | `v0.1.5`, configuration only | core | Windows 11, Git Bash | Up on **https://mcpkglabs.com** (and www) with a Let's Encrypt certificate. HTTP redirects to HTTPS; the bare IP no longer serves the site. See "Domain and HTTPS". |
-| 2026-12-01 10:01 | `v0.1.6` (`07d397c`) | core only, deployed from a separate checkout (`.wt/v016`) so the worker loops keep their `v0.1.5` checkout | Windows 11, Git Bash | Up. Fixes N34: home page server time from 3–5 s to about the same as `/healthz`. Workers stay on `v0.1.5` (the change is web-only). |
+| 2026-12-01 10:01 | `v0.1.6` (`07d397c`) | core only, deployed from a separate checkout (`.wt/v016`) so the worker loops keep their `v0.1.5` checkout | Windows 11, Git Bash | Up. Fixes N34: home page server time from 3â€“5 s to about the same as `/healthz`. Workers stay on `v0.1.5` (the change is web-only). |
 | 2026-12-01 15:21 | `v0.1.7` (`42b45a2`) | core only, deployed from a separate checkout (`.wt/sitefix`, own `.env` with v0.1.7 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Readable README tables, parsed front matter, badges load, "License not confirmed", honest labels; N35 fixed. |
 | 2026-12-01 16:32 | `v0.1.8` (`68c7236`) | core only, from a separate checkout (`.wt/gateway`, own `.env` with v0.1.8 images and the OAuth client settings); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Sign-in with GitHub and Google, /privacy, gateway tables (004) and sessions (005) created, still empty. |
 | 2026-12-01 17:16 | `v0.1.9` (`e70a15b`) | core only, from `.wt/gateway` (same `.env`, v0.1.9 images); workers stay on `v0.1.5` | Windows 11, Git Bash | Up. Management API under /api/v1/ (workspaces, invites, groups, connections, gateways, grants, access preview); row-level security on 10 tables. |
-| 2026-12-01 19:01–19:04 | `v0.1.10` (`fb45b17`) | the 3 workers only, one at a time, from `.wt/workers` (worker `.env`, v0.1.10 images, no sign-in secrets); core stays on `v0.1.9` | Windows 11, Git Bash | Up. 4 smoke slots and 1 security slot per worker (was 2 and 2); restart-safe idle guard installed first. |
-| 2026-12-02 06:25 | `v0.1.11` (`0a030a1`) | core only, from `.wt/gateway` (its `.env` now holds `CUSTODY_KEY`); workers stay on `v0.1.10` | Windows 11, Git Bash | Up after one retry (N39). Gateway call path, MCP OAuth, console, discovery mode, rate limits, N37/N38 fixes; migrations 007–009. |
+| 2026-12-01 19:01â€“19:04 | `v0.1.10` (`fb45b17`) | the 3 workers only, one at a time, from `.wt/workers` (worker `.env`, v0.1.10 images, no sign-in secrets); core stays on `v0.1.9` | Windows 11, Git Bash | Up. 4 smoke slots and 1 security slot per worker (was 2 and 2); restart-safe idle guard installed first. |
+| 2026-12-02 06:25 | `v0.1.11` (`0a030a1`) | core only, from `.wt/gateway` (its `.env` now holds `CUSTODY_KEY`); workers stay on `v0.1.10` | Windows 11, Git Bash | Up after one retry (N39). Gateway call path, MCP OAuth, console, discovery mode, rate limits, N37/N38 fixes; migrations 007â€“009. |
 | 2026-12-02 20:22 | `v0.1.13` (`dcfdc72`) | core only, from `.wt/gateway`; no workers running | Windows 11, Git Bash | Up, but the home page and `/api/stats` answered 500 (N40). Site redesign: sidebar dashboard with dialogs, toasts and inline errors; light/dark theme; brand gradient; new sign-in, account and consent pages; README tables scroll. |
 | 2026-12-02 20:40 | `v0.1.14` (`94b6d15`) | core only, from `.wt/gateway` | Windows 11, Git Bash | Up. N40 fixed: home 200 in about 1.2 s, `/api/stats` 200. |
 
@@ -38,7 +38,7 @@ ok
 | # | Severity | Issue | Status |
 |---|---|---|---|
 | N22 | **High** | Smoke installs fail for every npm and PyPI server under gVisor | Fixed in `v0.1.2`, verified in production |
-| N20 | Medium | npm downloads API rate limits (HTTP 429) | Fixed in `v0.1.2`: 429s down from 293–465 to 62 per 10 minutes |
+| N20 | Medium | npm downloads API rate limits (HTTP 429) | Fixed in `v0.1.2`: 429s down from 293â€“465 to 62 per 10 minutes |
 | N23 | Medium | Spot worker reclaimed 38 minutes after launch | **Open**: one worker left |
 | N24 | Low | `status.sh` counts install failures as "broken" | Fixed in `v0.1.2` |
 | N25 | Medium | Sandbox Python 3.11 fails packages that need Python 3.12 or newer | Fixed in `v0.1.3`, verified in production |
@@ -53,8 +53,8 @@ ok
 | N34 | Medium | Home page takes about 3 seconds of server time and loads the core box on every visit | Fixed in `v0.1.6`, verified in production |
 | N35 | Medium | The first home-page visit after each minute waits for the snapshot rebuild (4.8 s to first byte) | Fixed in `v0.1.7`, verified in production |
 | N36 | Medium | Smoke tests capped the scan at about 3,300 servers an hour (2 slots per worker) while security slots were about to sit idle | Fixed in `v0.1.10` (4 smoke, 1 security per worker) |
-| N37 | Low | First home-page visit after every core restart took 17–19 s (snapshot built on demand) | Fixed in `v0.1.11`: built at server start (still slow for the first ~15 s after a restart) |
-| N38 | Medium | Search for a broad term took about 3 s (42k matches ranked, then counted exactly) | Fixed in `v0.1.11`: count capped at 1,000+, popular searches cached 5 min (repeat "github": 3.2 s → 1.1 s) |
+| N37 | Low | First home-page visit after every core restart took 17â€“19 s (snapshot built on demand) | Fixed in `v0.1.11`: built at server start (still slow for the first ~15 s after a restart) |
+| N38 | Medium | Search for a broad term took about 3 s (42k matches ranked, then counted exactly) | Fixed in `v0.1.11`: count capped at 1,000+, popular searches cached 5 min (repeat "github": 3.2 s â†’ 1.1 s) |
 | N39 | Low | Core bootstrap failed: unattended-upgrades held the dpkg lock | Retried once the lock was free; bootstrap now waits for the lock (`9060c4a`) |
 | N21 | Medium | Deploy gate skipped its checkout checks on Windows | Fixed in `879312b` |
 | N15 | Medium | Git Bash rewrote AWS parameter names | Fixed in `879312b` |
@@ -345,8 +345,8 @@ smoke: 35 works, 50 need key/auth, 32 broken, 334 install failed; 7 blocked, 249
 The runner image has Python 3.11.2 (`uv 0.5.11`, Node `v22.23.4`). Packages that require Python 3.12 or newer fail to resolve and are recorded as `install_failed`, which reads as a broken package:
 
 ```
-× No solution found when resolving dependencies:
-╰─▶ Because the current Python version (3.11.2) does not satisfy Python>=3.12 and basic-memory==1.0.0
+Ã— No solution found when resolving dependencies:
+â•°â”€â–¶ Because the current Python version (3.11.2) does not satisfy Python>=3.12 and basic-memory==1.0.0
     depends on Python>=3.12, we can conclude that basic-memory==1.0.0 cannot be used.
 ```
 
@@ -361,7 +361,7 @@ The runner image has Python 3.11.2 (`uv 0.5.11`, Node `v22.23.4`). Packages that
 **Caught in CI before release.** The first version never retried: uv wraps its message across lines, so the text did not match.
 
 ```
-╰─▶ Because the current Python version (3.11.2) does not satisfy
+â•°â”€â–¶ Because the current Python version (3.11.2) does not satisfy
     Python>=3.12 and django==6.0 depends on Python>=3.12, we can conclude
 ```
 
@@ -685,7 +685,7 @@ The 3 health jobs that died on NUL bytes (N31) were re-queued and finished withi
 
 ## Workers back (2026-12-01)
 
-AWS support said they were working on spot availability. The quota request (8 → 16 spot vCPUs) still shows `CASE_OPENED` and the quota still reads 8, but spot launches succeed again (N30). A retry script tried every 10 minutes (spot only) and deployed each worker as it started. Both worked on the first try:
+AWS support said they were working on spot availability. The quota request (8 â†’ 16 spot vCPUs) still shows `CASE_OPENED` and the quota still reads 8, but spot launches succeed again (N30). A retry script tried every 10 minutes (spot only) and deployed each worker as it started. Both worked on the first try:
 
 ```
 2026-12-01T08:00Z LAUNCHED worker 18.234.242.134, deploying v0.1.5
@@ -712,10 +712,10 @@ At 08:14 UTC the user approved two more spot workers once AWS raises the limit t
 
 #### Speed push with a spend cap (2026-12-01 08:40 UTC)
 
-Goal from the owner: reach a full public launch as fast as possible, but keep 50–60% of the credits. AWS showed $130.55 remaining on 2026-12-01, so the push may spend at most about $55 (expected).
+Goal from the owner: reach a full public launch as fast as possible, but keep 50â€“60% of the credits. AWS showed $130.55 remaining on 2026-12-01, so the push may spend at most about $55 (expected).
 
 - **One on-demand c7a.xlarge worker** was added (us-east-1a). It is the only one that fits the 8-vCPU on-demand limit next to the core. The spot loop now counts spot workers only.
-- **On-demand limit request, 8 → 24 vCPUs** (status `CASE_OPENED`, like the spot one). A second script watches the limit. If it rises, the script adds on-demand workers, but only as many as keep the expected total under $55 (with about 150k jobs left, that is 3 more). It then pulls every worker's hard stop in to the projected finish plus 15% and an hour.
+- **On-demand limit request, 8 â†’ 24 vCPUs** (status `CASE_OPENED`, like the spot one). A second script watches the limit. If it rises, the script adds on-demand workers, but only as many as keep the expected total under $55 (with about 150k jobs left, that is 3 more). It then pulls every worker's hard stop in to the projected finish plus 15% and an hour.
 - **Guards on every worker, enforced by the box itself** (they keep working after the operator's AWS sign-in expires): a systemd timer shuts the worker down after 60 minutes without a finished job, and another shuts it down at a hard deadline (2026-12-06 02:00 UTC for now). Workers terminate on shutdown, so their cost stops completely.
 
 With 2 spot + 1 on-demand workers, the first pass should take about 4 days for about $43. The queue already takes popular tools first, so the ~20k notable tools (10+ stars or 100+ weekly downloads) are done within about 12 hours.
@@ -731,7 +731,7 @@ Both containers start together, and the worker claims its first sandbox jobs abo
 
 ## Domain and HTTPS (2026-12-01)
 
-The owner bought **mcpkglabs.com** at Hostinger. DNS: an A record for `@` pointing to `23.23.102.237`, and a CNAME `www` → `mcpkglabs.com`, with no AAAA record. In `.env`: `SITE_URL=https://mcpkglabs.com`, `DOMAIN="mcpkglabs.com, www.mcpkglabs.com"`, and `META_NAMESPACE=com.mcpkglabs` (it was the placeholder `local.mcpkg`; it is only used in API responses). Then `GATE_SHA=v0.1.5 ./deploy/aws/push.sh core`:
+The owner bought **mcpkglabs.com** at Hostinger. DNS: an A record for `@` pointing to `23.23.102.237`, and a CNAME `www` â†’ `mcpkglabs.com`, with no AAAA record. In `.env`: `SITE_URL=https://mcpkglabs.com`, `DOMAIN="mcpkglabs.com, www.mcpkglabs.com"`, and `META_NAMESPACE=com.mcpkglabs` (it was the placeholder `local.mcpkg`; it is only used in API responses). Then `GATE_SHA=v0.1.5 ./deploy/aws/push.sh core`:
 
 ```
 $ curl -fsS https://mcpkglabs.com/healthz
@@ -746,7 +746,7 @@ Caddy renews the certificate by itself. `www` got its certificate a few seconds 
 
 ### N34 (Medium, open): the home page is slow
 
-The home page took 3.0–5.3 seconds of server time, and a handful of visits pushed the t4g.small's load to 4–10. It runs seven queries over the whole `tools` table (185k rows) on every visit, with no caching:
+The home page took 3.0â€“5.3 seconds of server time, and a handful of visits pushed the t4g.small's load to 4â€“10. It runs seven queries over the whole `tools` table (185k rows) on every visit, with no caching:
 
 ```
 stats counts                         147 ms
@@ -764,12 +764,12 @@ The home page, `/api/stats` and `/llms.txt` now share one catalog snapshot, rebu
 
 ```
 /healthz:   connect 0.280s, tls 0.567s, first byte 0.836s
-/:          connect 0.274s, tls 0.557s, first byte 0.820s   (before: 3.0–5.3 s of server time)
+/:          connect 0.274s, tls 0.557s, first byte 0.820s   (before: 3.0â€“5.3 s of server time)
 /api/stats: connect 0.283s, tls 0.577s, first byte 0.851s
 core load average afterwards: 0.39
 ```
 
-The home page now answers as fast as `/healthz`. What's left is about three round trips of ~280 ms between India and us-east-1. The first visit after each minute waits for the rebuild (about 1–2 s; 6.8 s on the very first visit after the restart, with cold caches). A CDN in front of the site would cut the remaining distance for visitors far from Virginia.
+The home page now answers as fast as `/healthz`. What's left is about three round trips of ~280 ms between India and us-east-1. The first visit after each minute waits for the rebuild (about 1â€“2 s; 6.8 s on the very first visit after the restart, with cold caches). A CDN in front of the site would cut the remaining distance for visitors far from Virginia.
 
 ### N35 (Medium): the home page still stalls once a minute; README and label fixes
 
@@ -849,13 +849,13 @@ Measured at 18:43Z on the core database:
 - The hourly dip to 2,563 at 16:00 was the v0.1.8 core restart; the next hour caught up with 6,226.
 - Of the 1,460 dead jobs, 1,432 are old "no space left on device" failures, and every one has a newer job for the same tool and stage. The rest are genuine: oversized archives (18) and git clones killed or failed (about 10).
 - The 46,736 queued health jobs are scheduled weekly re-checks, not a backlog.
-- Workers had disk at 16–20%, memory about 1.4 of 7.7 GB, and load 3–4 on 4 vCPUs.
+- Workers had disk at 16â€“20%, memory about 1.4 of 7.7 GB, and load 3â€“4 on 4 vCPUs.
 
 Fix: `pipeline.json` now gives each heavy worker 4 smoke slots and 1 security slot (`fb45b17`), released as `v0.1.10` and deployed to the 3 workers one at a time.
 
 Before the deploy, the idle guard on each worker was changed. It stopped a box after 60 minutes with no `stage done` in the container logs, and a redeploy recreates the container and empties its logs. It now skips containers younger than 70 minutes. The private `ops/scale/guard.sh` installs the same version.
 
-Right after the deploy (19:04Z), each worker ran 4 smoke and 1 security jobs, and no jobs died. Load rose to 6.7–10 on 4 vCPUs while memory stayed near 1 GB. Smoke throughput still needs measuring over a full hour, because the mix of quick skips and real installs varies.
+Right after the deploy (19:04Z), each worker ran 4 smoke and 1 security jobs, and no jobs died. Load rose to 6.7â€“10 on 4 vCPUs while memory stayed near 1 GB. Smoke throughput still needs measuring over a full hour, because the mix of quick skips and real installs varies.
 
 ### N37 and N38: cold home page and slow search (2026-12-02)
 
@@ -869,7 +869,7 @@ Fix (`1c5088f`):
 
 A narrower search table would make the first, uncached ranking faster too; that's left for later.
 
-### N36 follow-up: the first hour with 4 smoke slots (19:06–20:06 UTC, 2026-12-01)
+### N36 follow-up: the first hour with 4 smoke slots (19:06â€“20:06 UTC, 2026-12-01)
 
 - 19,019 servers were fully checked in the hour (before: about 3,300 an hour). 19,023 smoke, 12,380 security, 19,019 render and 19,020 enrich jobs finished.
 - Smoke results that hour:
@@ -884,7 +884,7 @@ A narrower search table would make the first, uncached ranking faster too; that'
 | install_failed | 128 |
 
 - Failure rate: 46% of real starts were broken, the same share as across the catalogue before the change. No job died, and only one security job retried, so the higher load isn't causing timeouts.
-- Load was 7.7–10.5 on 4 vCPUs.
+- Load was 7.7â€“10.5 on 4 vCPUs.
 - Totals: 72,596 of 185,930 servers checked (39%), with 104,925 smoke and 8,229 security jobs queued. That's about 6 hours more at this mix, or up to about 20 hours if the rest are mostly real installs.
 
 ### v0.1.11 deploy (2026-12-02 06:25 UTC) and N39
@@ -894,7 +894,7 @@ Core only, from `.wt/gateway` at the release commit. Its `.env` holds the OAuth 
 **N39.** The first attempt (06:23Z) passed the gate and uploaded the code, then failed at bootstrap's `packages` step with "Could not get lock /var/lib/dpkg/lock-frontend", held by `unattended-upgrades`. The running containers were untouched. Once the lock was free, the second attempt succeeded at 06:25Z. Bootstrap now sets `DPkg::Lock::Timeout` and waits for the locks (`9060c4a`).
 
 Checked in production:
-- Images: `mcpkg:v0.1.11`. Migrations 006–009 applied. Row-level security is on `connection_credentials`, `gateway_tokens` and `invocations`. The OAuth tables and `gateways.tool_mode` exist.
+- Images: `mcpkg:v0.1.11`. Migrations 006â€“009 applied. Row-level security is on `connection_credentials`, `gateway_tokens` and `invocations`. The OAuth tables and `gateways.tool_mode` exist.
 - `/.well-known/oauth-authorization-server` names `https://mcpkglabs.com` as issuer, with S256 PKCE. An unknown gateway's resource metadata returns 404.
 - `POST /mcp/<gateway>` without a token answers 401 with `resource_metadata`.
 - `/console` sends signed-out visitors to sign-in. `/invite` and `/privacy` answer 200; `/api/v1/me` answers 401.
@@ -915,18 +915,18 @@ Follow-up worth doing: keep the source names in a small indexed column (or `text
 
 ### N41: most "broken" results came from our checker, not the servers (2026-12-02)
 
-The first full pass ended around 12:00Z on 2026-12-02. Of the 25,861 tools that failed to start, almost all were tested on December 1–2, after the deployment fixes. Two causes were ours:
+The first full pass ended around 12:00Z on 2026-12-02. Of the 25,861 tools that failed to start, almost all were tested on December 1â€“2, after the deployment fixes. Two causes were ours:
 
 - **mcp 2.x.** About 6,900 Python servers declare `mcp` without an upper bound. Fresh installs now get version 2 of the Python SDK, which removed `mcp.server.fastmcp`, the low-level `Server` decorators and some exports. Typical errors: "No module named 'mcp.server.fastmcp'" (5,331) and "'Server' object has no attribute 'list_tools'" (960). These servers also break for users who install them today, but they work with `mcp<2`.
 - **Rate limits.** About 1,600 remote servers answered HTTP 429 (Cloudflare error 1015). 1,556 of them are subdomains of one platform, `usefulapi.io`, which every smoke slot called at once.
 
 Separately, 1,432 security scans died on 2026-11-11 with "no space left on device" (N28) and were never retried, and 355 smoke results predate the 2026-11-24 fixes.
 
-**Fix (branch `fix/checker-retries`).** When a Python server fails with one of the mcp 2.x errors, the smoke test installs it again with `mcp<2`. If it then starts, the result records the pin and the install commands use `uvx --with 'mcp<2' …`, with a warning saying why. Remote checks to one site (the last two labels of the host) are spaced 5 s apart on each worker. A 429 pauses that site for 2 minutes and puts the check back in the queue without using an attempt, up to 3 times; after that the tool is marked "skipped" ("the host kept rate-limiting our checks"), not "broken". Once the fix is released, the affected jobs are queued again.
+**Fix (branch `fix/checker-retries`).** When a Python server fails with one of the mcp 2.x errors, the smoke test installs it again with `mcp<2`. If it then starts, the result records the pin and the install commands use `uvx --with 'mcp<2' â€¦`, with a warning saying why. Remote checks to one site (the last two labels of the host) are spaced 5 s apart on each worker. A 429 pauses that site for 2 minutes and puts the check back in the queue without using an attempt, up to 3 times; after that the tool is marked "skipped" ("the host kept rate-limiting our checks"), not "broken". Once the fix is released, the affected jobs are queued again.
 
 ### N42: one server's smoke check held every smoke slot of both workers for six hours (2026-12-03)
 
-The N41 re-run stopped making smoke progress at about 07:05Z with 4,911 checks left. Nothing moved until the workers' 13:00Z hard stop. One job, the smoke check of `design-mcp` (job 1221515), had been taken 8 times, and every time it held a smoke slot for good: two workers with four slots each is eight slots. The worker still up had four containers running for 6–7 hours, all `-pin` retries of that server (`/work/venv/bin/design` with `mcp<2`). Its security stage kept going, so the idle guard never fired. The other worker stopped answering SSH by 12:53Z. The cause is unconfirmed: the AWS session had expired, so its state could not be checked.
+The N41 re-run stopped making smoke progress at about 07:05Z with 4,911 checks left. Nothing moved until the workers' 13:00Z hard stop. One job, the smoke check of `design-mcp` (job 1221515), had been taken 8 times, and every time it held a smoke slot for good: two workers with four slots each is eight slots. The worker still up had four containers running for 6â€“7 hours, all `-pin` retries of that server (`/work/venv/bin/design` with `mcp<2`). Its security stage kept going, so the idle guard never fired. The other worker stopped answering SSH by 12:53Z. The cause is unconfirmed: the AWS session had expired, so its state could not be checked.
 
 Three gaps let it happen:
 
@@ -954,7 +954,7 @@ What filled the disk:
 | Caddy's container log | 2.3 GB | The `caddy` service doesn't merge `*app`, so it has none of the `max-size: 20m` log limits |
 | Database volume | 4.6 GB | `tools` 2.9 GB, `check_runs` 1.1 GB |
 
-**Recovery, with the owner's OK (2026-12-08, 11:30–11:40 UTC).**
+**Recovery, with the owner's OK (2026-12-08, 11:30â€“11:40 UTC).**
 
 - Deleted 13 backup files: the 11 dumps from 2026-11-11 to 12-03 and the 2 empty ones. Kept 12-04, 12-05 and 12-06; each decompresses to the end of the dump.
 - Removed the 16 old images and a dangling `postgres` image. `v0.1.18` stays for a rollback.
@@ -982,3 +982,29 @@ Still open: copy each dump off AWS (the 2026-11-11 suspension notes already ask 
 The log stays on the core as Docker's log (3 files of 20 MB, N43).
 
 The risk is low. Codes are single-use, expire in 10 minutes, and need the PKCE verifier or a client secret to redeem. But reading the log during that window is enough to race the client, and handoff rev 1.5 section 3 requires these values to stay out of logs. Not patched (reviewer role). The fix belongs to M1: filter `request>uri` and `resp_headers>Location`, or skip those paths. `TestM1_CaddyKeepsOAuthCodesOutOfLogs` (`docs/ACCEPTANCE.md`) fails until it is fixed. Afterwards, check on staging that the log has no `code=`.
+
+### N45 (Medium): the restricted runtime role needs its password and two database URLs on deploy (M1, ADR-0009)
+
+Migration 013 creates `mcpkg_app` (`NOLOGIN`, no password) and revokes `CREATE`
+on schema `public` from `PUBLIC`. Before deploying a release that includes it,
+on the core box (as the `mcpkg` owner):
+
+```
+sudo docker compose -f /opt/mcpkg/deploy/docker-compose.yml exec -T db \
+  psql -U mcpkg -c "ALTER ROLE mcpkg_app LOGIN PASSWORD '<generated>'"
+```
+
+Then set both URLs in `.env` (workers get the same two, with the core's
+private IP as host):
+
+```
+DATABASE_URL=postgres://mcpkg_app:<app-password>@db:5432/mcpkg?sslmode=disable
+MIGRATOR_DATABASE_URL=postgres://mcpkg:<owner-password>@db:5432/mcpkg?sslmode=disable
+```
+
+`push.sh` rewrites only the `DATABASE_URL` host on workers; also rewrite
+`MIGRATOR_DATABASE_URL` there if heavy workers ever run migrations (they do
+not today). If `MIGRATOR_DATABASE_URL` is left unset the migrate step keeps
+using `DATABASE_URL`, which would fail once that points at `mcpkg_app`, so
+the compose file defaults the migrate service to `MIGRATOR_DATABASE_URL` and
+falls back to `DATABASE_URL` only for local development.

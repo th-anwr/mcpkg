@@ -354,7 +354,7 @@ func (a *API) acceptMine(w http.ResponseWriter, r *http.Request, acct authn.Acco
 		writeErr(w, http.StatusNotFound, "invitation not found")
 		return
 	}
-	a.accept(w, r, acct, `i.id = $1 AND i.email = $2`, id, strings.ToLower(acct.Email))
+	a.accept(w, r, acct, `mcpkg_invitation_for_email($1, $2)`, id, strings.ToLower(acct.Email))
 }
 
 // declineMine: POST /api/v1/invites/{invite}/decline. The seat it held is
@@ -365,13 +365,13 @@ func (a *API) declineMine(w http.ResponseWriter, r *http.Request, acct authn.Acc
 		writeErr(w, http.StatusNotFound, "invitation not found")
 		return
 	}
-	res, err := a.DB.ExecContext(r.Context(), `UPDATE invitations SET declined_at = now()
-		WHERE id = $1 AND email = $2 AND accepted_at IS NULL AND declined_at IS NULL AND expires_at > $3`, id, strings.ToLower(acct.Email), a.Now())
-	if err != nil {
+	var declined bool
+	if err := a.DB.QueryRowContext(r.Context(), `SELECT mcpkg_invitation_decline($1, $2, $3)`,
+		id, strings.ToLower(acct.Email), a.Now()).Scan(&declined); err != nil {
 		a.fail(w, err)
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if !declined {
 		writeErr(w, http.StatusNotFound, "invitation not found, or no longer open")
 		return
 	}
@@ -397,15 +397,8 @@ func (a *API) myInvites(w http.ResponseWriter, r *http.Request, acct authn.Accou
 		writeJSON(w, http.StatusOK, map[string]any{"invites": out, "note": "your sign-in has no verified email address, so invitations can't find you"})
 		return
 	}
-	rows, err := a.DB.QueryContext(r.Context(), `SELECT i.id, w.name, COALESCE(NULLIF(acc.display_name, ''), 'Someone'), COALESCE(acc.email, ''),
-			COALESCE((SELECT jsonb_agg(jsonb_build_object('connection', c.name, 'tool', t->>'tool') ORDER BY c.name, t->>'tool')
-				FROM jsonb_array_elements(i.tools) t JOIN connections c ON c.workspace_id = i.workspace_id AND c.id = (t->>'connection_id')::bigint), '[]'),
-			i.daily_limit, i.access_expires_at, i.expires_at
-		FROM invitations i JOIN workspaces w ON w.id = i.workspace_id
-		JOIN principals p ON p.workspace_id = i.workspace_id AND p.id = i.created_by
-		LEFT JOIN accounts acc ON acc.id = p.account_id
-		WHERE i.email = $1 AND i.accepted_at IS NULL AND i.declined_at IS NULL AND i.expires_at > $2 ORDER BY i.id`,
-		strings.ToLower(acct.Email), a.Now())
+	rows, err := a.DB.QueryContext(r.Context(), `SELECT id, workspace, from_name, from_email, tools, daily_limit, access_expires_at, expires_at
+		FROM mcpkg_my_invites($1, $2)`, strings.ToLower(acct.Email), a.Now())
 	if err != nil {
 		a.fail(w, err)
 		return

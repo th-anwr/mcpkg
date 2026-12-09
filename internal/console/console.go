@@ -85,16 +85,23 @@ func InWorkspace(ctx context.Context, db *sql.DB, workspaceID int64, fn func(*sq
 		return err
 	}
 	defer tx.Rollback()
+	if err := InWorkspaceTx(ctx, tx, workspaceID, fn); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// InWorkspaceTx scopes an already-open transaction to one workspace: the
+// tenant role plus mcpkg.workspace_id, which the row-level security policies
+// read (migration 006). The caller commits.
+func InWorkspaceTx(ctx context.Context, tx *sql.Tx, workspaceID int64, fn func(*sql.Tx) error) error {
 	if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE mcpkg_tenant`); err != nil {
 		return fmt.Errorf("tenant role: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('mcpkg.workspace_id', $1, true)`, strconv.FormatInt(workspaceID, 10)); err != nil {
 		return fmt.Errorf("tenant scope: %w", err)
 	}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return fn(tx)
 }
 
 // Member is the caller's membership in the workspace named in the URL.
@@ -127,9 +134,10 @@ func (a *API) member(h memberHandler) http.HandlerFunc {
 	return a.signedIn(func(w http.ResponseWriter, r *http.Request, acct authn.Account) {
 		var m Member
 		var paidUntil sql.NullTime
-		err := a.DB.QueryRowContext(r.Context(), `SELECT w.id, w.public_id, w.name, p.id, p.role, w.trial_ends_at, w.paid_seat_blocks, w.paid_until
-			FROM workspaces w JOIN principals p ON p.workspace_id = w.id
-			WHERE w.public_id = $1 AND p.account_id = $2 AND p.kind = 'member' AND p.status = 'active'`,
+		// SECURITY DEFINER helper (ADR-0009): workspaces and principals are
+		// row-level secured and the runtime role has no workspace scope yet.
+		err := a.DB.QueryRowContext(r.Context(), `SELECT id, public_id, name, principal_id, role, trial_ends_at, paid_seat_blocks, paid_until
+			FROM mcpkg_member_by_public_id($1, $2)`,
 			r.PathValue("ws"), acct.ID).Scan(&m.WorkspaceID, &m.PublicID, &m.Name, &m.PrincipalID, &m.Role,
 			&m.Plan.TrialEndsAt, &m.Plan.PaidBlocks, &paidUntil)
 		if errors.Is(err, sql.ErrNoRows) {
