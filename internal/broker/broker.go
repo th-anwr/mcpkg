@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,7 +22,9 @@ import (
 )
 
 // Connection is the credential row snapshot the caller already has. OAuth
-// connections stay on the upstream path for now.
+// connections stay on the upstream path for now. UseMember means the
+// per_member credential of PrincipalID must open (ADR-0015); the shared
+// credential is never a fallback.
 type Connection struct {
 	ID              int64
 	Kind            string // bearer | header | none
@@ -36,6 +39,8 @@ type Connection struct {
 	WrapVersion     int
 	KeyVersion      int
 	Revision        int
+	UseMember       bool
+	PrincipalID     int64
 }
 
 // Broker owns credential decryption and upstream request authorization.
@@ -78,6 +83,9 @@ func (b *Broker) Transport(ctx context.Context, workspaceID int64, conn Connecti
 }
 
 func (b *Broker) open(ctx context.Context, workspaceID int64, conn Connection) ([]byte, error) {
+	if conn.UseMember {
+		return b.openMember(ctx, workspaceID, conn)
+	}
 	switch conn.EnvelopeVersion {
 	case "", "v1":
 		if b.Legacy == nil {
@@ -97,6 +105,35 @@ func (b *Broker) open(ctx context.Context, workspaceID int64, conn Connection) (
 	default:
 		return nil, fmt.Errorf("broker: unknown envelope version %q", conn.EnvelopeVersion)
 	}
+}
+
+// openMember opens the caller's own member credential (ADR-0015). Member
+// credentials are envelope v2 only; a missing row or a v1 row is an error,
+// never a fallback to the shared credential.
+func (b *Broker) openMember(ctx context.Context, workspaceID int64, conn Connection) ([]byte, error) {
+	var kind, headerName, envVer, ref string
+	var env custody.EnvelopeV2
+	var memberVersion int64
+	err := b.DB.QueryRowContext(ctx, `SELECT kind, header_name, nonce, ciphertext, COALESCE(envelope_version, 'v1'),
+			wrapped_dek, COALESCE(wrap_key_ref, ''), COALESCE(wrap_version, 0), COALESCE(key_version, 0), COALESCE(credential_revision, 1), version
+		FROM member_credentials WHERE workspace_id = $1 AND connection_id = $2 AND principal_id = $3`,
+		workspaceID, conn.ID, conn.PrincipalID).
+		Scan(&kind, &headerName, &env.Nonce, &env.Ciphertext, &envVer, &env.WrappedDEK, &ref, &env.WrapVersion, &env.KeyVersion, &env.Revision, &memberVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errors.New("broker: member_connect_required: no member credential")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if envVer != "v2" {
+		return nil, errors.New("broker: member credentials must be envelope v2")
+	}
+	env.WrapKeyRef = ref
+	return custody.OpenV2(ctx, b.Keys, env, custody.BindingV2{
+		WorkspaceID: workspaceID, ConnectionID: conn.ID, Version: memberVersion,
+		Kind: kind, HeaderName: headerName, Subject: "member:" + strconv.FormatInt(conn.PrincipalID, 10),
+		CustodyMode: "managed", KeyVersion: env.KeyVersion, Revision: env.Revision,
+	})
 }
 
 // Executor is *sql.Tx or *sql.DB.

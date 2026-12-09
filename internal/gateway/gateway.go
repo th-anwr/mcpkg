@@ -86,6 +86,7 @@ type connection struct {
 	name, endpoint    string
 	credVersion       int64
 	kind, headerName  string
+	credentialMode    string
 	keyID             string
 	nonce, ciphertext []byte
 	envelopeVersion   string
@@ -208,7 +209,7 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 			}
 			rows, err := tx.QueryContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cc.version, cc.kind, cc.header_name, cc.key_id, cc.nonce, cc.ciphertext,
 					COALESCE(cc.envelope_version, 'v1'), cc.wrapped_dek, COALESCE(cc.wrap_key_ref, ''), COALESCE(cc.wrap_version, 0),
-					COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1)
+					COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1), COALESCE(cn.credential_mode, 'shared')
 				FROM connections cn JOIN connection_credentials cc ON cc.connection_id = cn.id
 				WHERE cn.workspace_id = $1 AND cn.status = 'ready' AND (cn.scope = 'workspace' OR cn.owner_id = $2)
 				ORDER BY cn.id`, wsID, principalID)
@@ -219,7 +220,7 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 			for rows.Next() {
 				var c connection
 				if err := rows.Scan(&c.id, &c.name, &c.endpoint, &c.credVersion, &c.kind, &c.headerName, &c.keyID, &c.nonce, &c.ciphertext,
-					&c.envelopeVersion, &c.wrappedDEK, &c.wrapKeyRef, &c.wrapVersion, &c.keyVersion, &c.revision); err != nil {
+					&c.envelopeVersion, &c.wrappedDEK, &c.wrapKeyRef, &c.wrapVersion, &c.keyVersion, &c.revision, &c.credentialMode); err != nil {
 					return err
 				}
 				conns = append(conns, c)
@@ -362,7 +363,7 @@ func (g *Gateway) connections(ctx context.Context, c caller) (string, []connecti
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cc.version, cc.kind, cc.header_name, cc.key_id, cc.nonce, cc.ciphertext,
 				COALESCE(cc.envelope_version, 'v1'), cc.wrapped_dek, COALESCE(cc.wrap_key_ref, ''), COALESCE(cc.wrap_version, 0),
-				COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1)
+				COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1), COALESCE(cn.credential_mode, 'shared')
 			FROM gateway_connections gc
 			JOIN connections cn ON cn.workspace_id = gc.workspace_id AND cn.id = gc.connection_id
 			JOIN connection_credentials cc ON cc.connection_id = cn.id
@@ -374,7 +375,7 @@ func (g *Gateway) connections(ctx context.Context, c caller) (string, []connecti
 		for rows.Next() {
 			var x connection
 			if err := rows.Scan(&x.id, &x.name, &x.endpoint, &x.credVersion, &x.kind, &x.headerName, &x.keyID, &x.nonce, &x.ciphertext,
-				&x.envelopeVersion, &x.wrappedDEK, &x.wrapKeyRef, &x.wrapVersion, &x.keyVersion, &x.revision); err != nil {
+				&x.envelopeVersion, &x.wrappedDEK, &x.wrapKeyRef, &x.wrapVersion, &x.keyVersion, &x.revision, &x.credentialMode); err != nil {
 				return err
 			}
 			out = append(out, x)
@@ -538,11 +539,11 @@ func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID int64
 		return tx.QueryRowContext(ctx, `SELECT cn.id, cn.name, cn.endpoint_url, cn.status, cc.connection_id IS NOT NULL, COALESCE(cc.version, 0),
 				COALESCE(cc.kind, ''), COALESCE(cc.header_name, ''), COALESCE(cc.key_id, ''), cc.nonce, cc.ciphertext,
 				COALESCE(cc.envelope_version, 'v1'), cc.wrapped_dek, COALESCE(cc.wrap_key_ref, ''), COALESCE(cc.wrap_version, 0),
-				COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1)
+				COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1), COALESCE(cn.credential_mode, 'shared')
 			FROM connections cn LEFT JOIN connection_credentials cc ON cc.connection_id = cn.id
 			WHERE cn.workspace_id = $1 AND cn.id = $2`, workspaceID, connectionID).
 			Scan(&conn.id, &conn.name, &conn.endpoint, &status, &hasCredential, &conn.credVersion, &conn.kind, &conn.headerName, &conn.keyID, &conn.nonce, &conn.ciphertext,
-				&conn.envelopeVersion, &conn.wrappedDEK, &conn.wrapKeyRef, &conn.wrapVersion, &conn.keyVersion, &conn.revision)
+				&conn.envelopeVersion, &conn.wrappedDEK, &conn.wrapKeyRef, &conn.wrapVersion, &conn.keyVersion, &conn.revision, &conn.credentialMode)
 	})
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -646,6 +647,21 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			if !d.Allowed || d.RequireApproval {
 				state = "denied"
 			}
+			// ADR-0015: a per_member connection never falls back to the shared
+			// credential. A member without their own credential is refused here,
+			// before any upstream effect.
+			if state == "admitted" && conn.credentialMode == "per_member" {
+				var has bool
+				if err := tx.QueryRowContext(ctx, `SELECT mcpkg_member_credential_exists($1, $2, $3)`,
+					c.workspaceID, conn.id, c.principalID).Scan(&has); err != nil {
+					return err
+				}
+				if !has {
+					reason = "member_connect_required"
+					state = "denied"
+					d = policy.Decision{Reason: reason}
+				}
+			}
 			// Durable audit + outbox in the same transaction as the admission
 			// record (ADR-0011): if this write fails, the call is not sent.
 			var accountID int64
@@ -684,6 +700,9 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 		}
 		if limit > 0 {
 			return errorResult(fmt.Sprintf("Daily limit of %d calls reached; it resets at 00:00 UTC. Ask a workspace owner or admin to raise it.", limit)), nil
+		}
+		if d.Reason == "member_connect_required" {
+			return errorResult("This connection uses per-member accounts. Connect your own account first (member_connect_required); the shared account is never used on your behalf."), nil
 		}
 		if !d.Allowed {
 			return errorResult("Access denied (" + d.Reason + "). Ask a workspace owner or admin for access."), nil
@@ -757,8 +776,15 @@ func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refre
 		}
 	} else {
 		// ADR-0010: the broker decrypts and applies the credential; the
-		// plaintext never reaches the gateway.
-		rt, err := g.Broker.Transport(ctx, c.workspaceID, conn.toBroker(), g.HTTP.Transport, u.Host, refused)
+		// plaintext never reaches the gateway. ADR-0015: per_member
+		// connections carry the caller's own credential, never the shared
+		// one (the refusal above guarantees it exists).
+		bc := conn.toBroker()
+		if conn.credentialMode == "per_member" {
+			bc.UseMember = true
+			bc.PrincipalID = c.principalID
+		}
+		rt, err := g.Broker.Transport(ctx, c.workspaceID, bc, g.HTTP.Transport, u.Host, refused)
 		if err != nil {
 			return nil, false, err
 		}

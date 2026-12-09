@@ -305,17 +305,21 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 			s.Gateway.SiteURL = cfg.SiteURL
 			s.Catalogue = catalogue.New(st.DB, cfg.SiteURL, log)
-			// ADR-0010: envelope-v2 credentials unwrap through the broker's
-			// key service. BROKER_KEY_MASTER is the dev software service;
-			// production gets the managed KMS adapter (Validate refuses the
-			// dev key on https sites).
+			// ADR-0010/0015: envelope-v2 credentials unwrap through the
+			// broker's key service; the console seals member credentials
+			// through the same broker. BROKER_KEY_MASTER is the dev software
+			// service; production gets the managed KMS adapter (Validate
+			// refuses the dev key on https sites).
+			bk := broker.New(st.DB, nil, key, log)
 			if cfg.BrokerKeyMaster != "" {
-				if sw, err := custody.NewSoftwareKeys(cfg.BrokerKeyMaster); err == nil {
-					s.Gateway.Broker = broker.New(st.DB, sw, key, log)
-				} else {
+				sw, err := custody.NewSoftwareKeys(cfg.BrokerKeyMaster)
+				if err != nil {
 					return nil, err
 				}
+				bk = broker.New(st.DB, sw, key, log)
 			}
+			s.Gateway.Broker = bk
+			api.Broker = bk
 			api.ListTools = s.Gateway.ToolInfos
 			api.HTTP = s.Gateway.HTTP // upstream OAuth sign-in goes through the same egress guard (ADR-0008)
 			s.OAuth = mcpauth.New(st.DB, s.Auth, cfg.SiteURL, log, s.renderConsent)
