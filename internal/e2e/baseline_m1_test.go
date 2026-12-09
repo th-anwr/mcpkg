@@ -420,7 +420,34 @@ func TestM1_RateLimitsOnPublicEndpoints(t *testing.T) {
 	}
 }
 
-// TestM1_AppRunsAsRuntimeRole: the whole app â€” authn, console and gateway â€”
+// TestM1_CaddyKeepsOAuthCodesOutOfLogs: OAuth codes and states never reach
+// Caddy's access log (handoff 3, credential ingress). That log records each
+// request URI, so callback query strings, and the response headers, so the
+// Location header that carries mcpkg's own authorization codes. This checks
+// the config only; on staging, also check that the log has no "code=".
+func TestM1_CaddyKeepsOAuthCodesOutOfLogs(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/Caddyfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caddy := string(b)
+	skips := func(path string) bool { return strings.Contains(caddy, "log_skip") && strings.Contains(caddy, path) }
+	// The default console encoder logs the full request URI (query included)
+	// and the response headers without naming either, so an unmodified
+	// `format console` must fail. The config needs an explicit field
+	// allowlist (or log_skip for the sensitive paths).
+	if !strings.Contains(caddy, "format filter") && !(skips("/auth/") && skips(console.UpstreamCallbackPath) && skips("/oauth/authorize")) {
+		t.Errorf("NOT BUILT (M1, handoff 3): Caddy uses the default encoder, which logs full request URIs and response headers; use an explicit filtered format or log_skip the OAuth paths")
+	}
+	if strings.Contains(caddy, "request>uri") && !(skips("/auth/") && skips(console.UpstreamCallbackPath)) {
+		t.Errorf("NOT BUILT (M1, handoff 3): Caddy logs full request URIs, so codes and states from /auth/{provider}/callback and %s reach the access log", console.UpstreamCallbackPath)
+	}
+	if strings.Contains(caddy, "resp_headers>Location") && !skips("/oauth/authorize") {
+		t.Error("NOT BUILT (M1, handoff 3): Caddy logs response headers, so the authorization code in the Location header of /oauth/authorize reaches the access log")
+	}
+}
+
+// TestM1_AppRunsAsRuntimeRole: the whole app — authn, console and gateway —
 // running on a connection pool that logs in as mcpkg_app, works end to end.
 // This proves the restricted role supports pooled, scoped context (handoff
 // 5.1, ADR-0009), not just that the role's attributes look right.

@@ -153,6 +153,11 @@ func (s *Server) one(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallTo
 	if err != nil {
 		return nil, err
 	}
+	// N1: entries that failed checks, or were blocked or hidden by a
+	// reviewer, are refused here exactly like the website refuses them.
+	if t.Visibility != "listed" {
+		return textResult("no catalogue entry named " + strconvQuote(in.Name)), nil
+	}
 	return textResult(fmt.Sprintf("%s (%s)\n%s\nhomepage: %s\nrepository: %s\nversion: %s",
 		t.Name, t.Title, truncate(t.Description, 500), t.WebsiteURL, t.RepoURL, t.Version)), nil
 }
@@ -169,6 +174,10 @@ func (s *Server) install(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	}
 	if err != nil {
 		return nil, err
+	}
+	// N1: hidden or blocked entries get no install steps.
+	if t.Visibility != "listed" {
+		return textResult("no catalogue entry named " + strconvQuote(in.Name)), nil
 	}
 	m := installgen.Build(t, s.SiteURL, s.Now())
 	b, err := json.MarshalIndent(map[string]any{"server": t.Name, "methods": m.Methods, "agentSteps": m.AgentSteps}, "", "  ")
@@ -199,5 +208,5 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "â€¦"
+	return s[:n] + "”¦"
 }
