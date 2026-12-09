@@ -654,24 +654,22 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	var issueOwner any
 	switch resource {
 	case "":
-		var planTrial, planBlocks, planPaidUntil sql.NullTime
-		var pub sql.NullString
-		var paidBlocks sql.NullInt64
+		var pub string
+		var trial sql.NullTime
+		var blocks sql.NullInt64
+		var paid sql.NullTime
 		err = tx.QueryRowContext(ctx, `SELECT public_id, trial_ends_at, paid_seat_blocks, paid_until
 			FROM mcpkg_gateway_public_and_plan($1, $2)`, ws, gw).
-			Scan(&pub, &planTrial, &paidBlocks, &planPaidUntil)
-		_ = planTrial
-		_ = paidBlocks
-		_ = planPaidUntil
-		if errors.Is(err, sql.ErrNoRows) || err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
-				s.fail(w, err)
-				return
-			}
+			Scan(&pub, &trial, &blocks, &paid)
+		if errors.Is(err, sql.ErrNoRows) {
 			tokenErr(w, "invalid_grant", "the authorized gateway is gone")
 			return
 		}
-		if f.Get("resource") != "" && f.Get("resource") != ResourceURL(s.SiteURL, pub.String) {
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if f.Get("resource") != "" && f.Get("resource") != ResourceURL(s.SiteURL, pub) {
 			tokenErr(w, "invalid_target", "resource doesn't match the authorized gateway")
 			return
 		}
