@@ -182,55 +182,6 @@ jobs:
           if-no-files-found: ignore
 
   # Milestone gates from the rev 1.5 handoff (docs/ACCEPTANCE.md). They fail
-  # until each milestone is built, so this job may fail without failing the
-  # run, and the deploy gate (deploy/aws/lib.sh) doesn't read it. It also runs
-  # the baseline tests, which the go job already requires, so the summary
-  # shows both.
-  acceptance:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    if: github.event_name != 'schedule'
-    continue-on-error: true
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: mcpkg
-          POSTGRES_PASSWORD: mcpkg
-          POSTGRES_DB: mcpkg_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U mcpkg -d mcpkg_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - name: baseline and milestone gates
-        run: |
-          set -o pipefail
-          go test -tags acceptance ./internal/e2e ./internal/egress -run "^(TestM[0-9]_.*|$BASELINE)\$" -v -count=1 | tee acceptance.log
-        env:
-          TEST_DATABASE_URL: postgres://mcpkg:mcpkg@localhost:5432/mcpkg_test?sslmode=disable
-          BASELINE: TestSecretCanaryNeverLeaves|TestPersonalConnectionStaysWithItsOwner|TestRemovedMemberLosesGatewayAccess|TestEveryPageSendsSecurityHeaders|TestClientRefusesRedirectToPrivate|TestM1_[A-Za-z0-9_]+|TestAuditCommitsWithTheChange|TestBrokerV2Boundary|TestM2_CatalogueConnector|TestM[0-9]_[A-Za-z0-9_]++
-      - name: summary
-        if: always()
-        run: |
-          {
-            echo "### Baseline (must pass)"
-            echo
-            echo "| Test | Result |"
-            echo "|---|---|"
-            sed -nE '/TestM[2-9]_/d; s/^--- (PASS|FAIL|SKIP): (Test[A-Za-z0-9_]+).*/| \2 | \1 |/p' acceptance.log
-            echo
-            echo "### Milestone gates (fail until built)"
-            echo
-            echo "| Gate | Result |"
-            echo "|---|---|"
-            sed -nE 's/^--- (PASS|FAIL|SKIP): (TestM[2-9]_[A-Za-z0-9_]+).*/| \2 | \1 |/p' acceptance.log
-            echo
-            echo "Missing, from the failure messages:"
-            echo
-            grep -oE 'NOT BUILT \([^)]*\)[^"]*' acceptance.log | sort -u | sed 's/^/- /' || true
-          } >> "$GITHUB_STEP_SUMMARY"
+  # All milestone gates live in the go job now (they left the acceptance tag as
+  # each milestone passed), so the acceptance job is gone.
+
