@@ -29,6 +29,7 @@ import (
 
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/broker"
+	"github.com/mcpkg/mcpkg/internal/catalogue"
 	"github.com/mcpkg/mcpkg/internal/config"
 	"github.com/mcpkg/mcpkg/internal/console"
 	"github.com/mcpkg/mcpkg/internal/custody"
@@ -80,8 +81,9 @@ type Server struct {
 	text     *ttemplate.Template
 	Auth     *authn.Service   // nil while sign-in is off (ADR-0003)
 	Console  http.Handler     // the /api/v1/ management API; nil while sign-in is off
-	Gateway  *gateway.Gateway // the /mcp/{gateway} endpoint; nil while sign-in is off
-	OAuth    *mcpauth.Server  // OAuth for MCP clients (ADR-0005); nil while sign-in is off
+	Gateway  *gateway.Gateway  // the /mcp/{gateway} endpoint; nil while sign-in is off
+	Catalogue *catalogue.Server // the /mcp/catalogue connector (M2, ADR-0013)
+	OAuth    *mcpauth.Server   // OAuth for MCP clients (ADR-0005); nil while sign-in is off
 
 	searchMu     sync.Mutex
 	searchCache  map[store.SearchParams]searchEntry
@@ -302,6 +304,7 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Console = api
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 			s.Gateway.SiteURL = cfg.SiteURL
+			s.Catalogue = catalogue.New(st.DB, cfg.SiteURL, log)
 			// ADR-0010: envelope-v2 credentials unwrap through the broker's
 			// key service. BROKER_KEY_MASTER is the dev software service;
 			// production gets the managed KMS adapter (Validate refuses the
@@ -369,7 +372,8 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 	if s.Gateway != nil {
-		mux.Handle("/mcp/{gateway}", s.Gateway.Handler()) // MCP clients, with gateway tokens (ADR-0004)
+		mux.Handle("/mcp/catalogue", s.Catalogue.Handler()) // catalogue connector, before the gateway pattern
+	mux.Handle("/mcp/{gateway}", s.Gateway.Handler())   // MCP clients, with gateway tokens (ADR-0004)
 	}
 	if s.OAuth != nil {
 		s.OAuth.Routes(mux)

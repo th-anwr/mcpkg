@@ -1,0 +1,190 @@
+// Package catalogue is the catalogue connector (M2, ADR-0013): a read-only
+// MCP endpoint at /mcp/catalogue that searches the catalog, describes one
+// server, and writes its install snippet. Any signed-in account's OAuth
+// access token works; nothing here is workspace-scoped and nothing mutates.
+package catalogue
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mcpkg/mcpkg/internal/installgen"
+	"github.com/mcpkg/mcpkg/internal/mcpauth"
+	"github.com/mcpkg/mcpkg/internal/store"
+)
+
+// Server serves /mcp/catalogue.
+type Server struct {
+	DB      *sql.DB
+	SiteURL string
+	Log     *slog.Logger
+	Now     func() time.Time
+}
+
+// New returns a catalogue connector.
+func New(db *sql.DB, siteURL string, log *slog.Logger) *Server {
+	return &Server{DB: db, SiteURL: siteURL, Log: log, Now: time.Now}
+}
+
+// Handler authenticates the caller's OAuth access token, then serves a
+// stateless MCP stream with the three catalogue tools.
+func (s *Server) Handler() http.Handler {
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		return s.server()
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		auth := r.Header.Get("Authorization")
+		token, ok := strings.CutPrefix(auth, "Bearer ")
+		if !ok || token == "" {
+			s.deny(w, "sign in with OAuth first (see the resource metadata)")
+			return
+		}
+		if err := mcpauth.VerifyCatalogueToken(r.Context(), s.DB, token, s.Now()); err != nil {
+			s.deny(w, "this access token is unknown, revoked or expired")
+			return
+		}
+		mcpHandler.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) deny(w http.ResponseWriter, msg string) {
+	w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="mcpkg catalogue", resource_metadata="%s"`,
+		mcpauth.MetadataURL(s.SiteURL, mcpauth.CatalogueResourceID)))
+	http.Error(w, msg, http.StatusUnauthorized)
+}
+
+func (s *Server) server() *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "mcpkg-catalogue", Version: "1"}, nil)
+	srv.AddTool(&mcp.Tool{
+		Name:        "catalogue_search",
+		Description: "Search the mcpkg catalogue of open-source MCP servers. Returns matching names, titles, descriptions and install slugs.",
+		InputSchema: searchArgs{},
+	}, s.search)
+	srv.AddTool(&mcp.Tool{
+		Name:        "catalogue_server",
+		Description: "Describe one catalogue entry (name, homepage, repository, description and version).",
+		InputSchema: nameArgs{},
+	}, s.one)
+	srv.AddTool(&mcp.Tool{
+		Name:        "catalogue_install",
+		Description: "Return the install snippet for one catalogue entry, ready for the listed MCP clients.",
+		InputSchema: nameArgs{},
+	}, s.install)
+	return srv
+}
+
+type searchArgs struct {
+	Query string `json:"query"`
+}
+
+type nameArgs struct {
+	Name string `json:"name"`
+}
+
+func (s *Server) search(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	var in searchArgs
+	if err := decodeArgs(req, &in); err != nil {
+		return nil, err
+	}
+	q := strings.TrimSpace(in.Query)
+	if q == "" {
+		return mcp.NewTextResult("give a query to search for, e.g. {\"query\": \"github\"}"), nil
+	}
+	if len(q) > 200 {
+		q = q[:200]
+	}
+	like := "%" + strings.ReplaceAll(strings.ReplaceAll(q, `\`, `\\`), "%", `\%`) + "%"
+	rows, err := s.DB.QueryContext(ctx, `SELECT slug, name, title, description FROM tools
+		WHERE visibility = 'listed' AND (name ILIKE $1 ESCAPE '\' OR title ILIKE $1 ESCAPE '\' OR description ILIKE $1 ESCAPE '\')
+		ORDER BY name LIMIT 20`, like)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]string
+	for rows.Next() {
+		var slug, name, title, desc string
+		if err := rows.Scan(&slug, &name, &title, &desc); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]string{"slug": slug, "name": name, "title": title, "description": truncate(desc, 300)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return mcp.NewTextResult(fmt.Sprintf("no catalogue entries matched %q", q)), nil
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return mcp.NewTextResult(string(b)), nil
+}
+
+func (s *Server) one(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	var in nameArgs
+	if err := decodeArgs(req, &in); err != nil {
+		return nil, err
+	}
+	t, err := store.New(s.DB).GetToolBySlug(ctx, strings.TrimSpace(in.Name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return mcp.NewTextResult("no catalogue entry named " + strconvQuote(in.Name)), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return mcp.NewTextResult(fmt.Sprintf("%s (%s)\n%s\nhomepage: %s\nrepository: %s\nversion: %s",
+		t.Name, t.Title, truncate(t.Description, 500), t.WebsiteURL, t.RepoURL, t.Version)), nil
+}
+
+func (s *Server) install(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	var in nameArgs
+	if err := decodeArgs(req, &in); err != nil {
+		return nil, err
+	}
+	st := store.New(s.DB)
+	t, err := st.GetToolBySlug(ctx, strings.TrimSpace(in.Name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return mcp.NewTextResult("no catalogue entry named " + strconvQuote(in.Name)), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m := installgen.Build(t, s.SiteURL, s.Now())
+	b, err := json.MarshalIndent(map[string]any{"server": t.Name, "methods": m.Methods, "agentSteps": m.AgentSteps}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return mcp.NewTextResult(string(b)), nil
+}
+
+func decodeArgs(req *mcp.CallToolRequest, v any) error {
+	raw, err := json.Marshal(req.Params.Arguments)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, v)
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
