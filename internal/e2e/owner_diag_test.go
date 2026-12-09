@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"net/http"
@@ -38,9 +39,10 @@ func TestOwnerGatewayStopsListingAfterRemoval(t *testing.T) {
 		VALUES ('diag', 'diag', ARRAY['http://127.0.0.1:9/cb']) ON CONFLICT DO NOTHING`); err != nil {
 		t.Fatal(err)
 	}
+	sum := sha256.Sum256([]byte(token))
 	if _, err := w.h.store.DB.ExecContext(ctx, `INSERT INTO oauth_tokens (client_id, resource, owner_gateway_id, access_hash, refresh_hash, access_expires_at, refresh_expires_at)
-		SELECT 'diag', 'owner', id, decode(md5($1), 'hex'), decode(md5($1), 'hex'), now() + interval '15 minutes', now() + interval '1 day'
-		FROM owner_gateways WHERE public_id = $2`, token, pub); err != nil {
+		SELECT 'diag', 'owner', id, $1, $1, now() + interval '15 minutes', now() + interval '1 day'
+		FROM owner_gateways WHERE public_id = $2`, sum[:], pub); err != nil {
 		t.Fatal(err)
 	}
 
