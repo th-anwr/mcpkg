@@ -96,11 +96,19 @@ func TestMemberCredentialUsedWhenPresent(t *testing.T) {
 	}
 	before := up.calls.Load()
 	text, failed := callTool(ctx, s, fmt.Sprintf("c%d__echo", okConn), map[string]any{"text": "hi"})
-	if !failed || !strings.Contains(text, "member_connect_required") {
-		t.Fatalf("call without a member credential: %q (failed=%v)", text, failed)
+	if !failed {
+		t.Fatalf("call without a member credential ran: %q", text)
 	}
 	if up.calls.Load() != before {
 		t.Error("the provider ran a call after bob's credential was removed")
+	}
+	// This upstream accepts only bob's secret, so even the direct-mode
+	// shared-credential tool listing is refused here: the call is rejected
+	// either at discovery (unknown tool) or at admission
+	// (member_connect_required — which TestM4_MissingMemberCredentialNeverFallsBack
+	// covers with a shared-secret upstream).
+	if !strings.Contains(text, "member_connect_required") && !strings.Contains(text, "unknown tool") {
+		t.Errorf("unexpected refusal message: %q", text)
 	}
 }
 
