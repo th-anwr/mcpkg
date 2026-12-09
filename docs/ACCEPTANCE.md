@@ -3,7 +3,7 @@
 These tests turn the launch gates of the rev 1.5 implementation handoff (sections 13 and 14) and the production architecture document into checks that run in CI. There are two kinds:
 
 - **Baseline tests** pin contracts the code already meets. They have no build tag and run in the `go` CI job, which the deploy gate (`deploy/aws/lib.sh`) requires, so a change that breaks one can't ship.
-- **Milestone gates** (`TestM1_…` to `TestM4_…`, build tag `acceptance`, file `internal/e2e/acceptance_test.go`) define work that isn't built yet. While a feature is missing, its gate fails with a message that starts `NOT BUILT (Mx, …)`. They run in the `acceptance` CI job, which may fail without failing the run, and the deploy gate doesn't read it.
+- **Milestone gates** (`TestM1_…` to `TestM4_…`, build tag `acceptance`, files `internal/e2e/acceptance_test.go` and `internal/e2e/acceptance_m3_test.go`) define work that isn't built yet. While a feature is missing, its gate fails with a message that starts `NOT BUILT (Mx, …)`. They run in the `acceptance` CI job, which may fail without failing the run, and the deploy gate doesn't read it.
 
 A milestone is accepted when all of its gates pass in CI, along with the evidence that handoff section 14 asks for.
 
@@ -60,6 +60,10 @@ Status is against `main` at `0b09a7d` (release v0.1.20).
 | `TestM2_CatalogueConnector` | `/mcp/catalogue` answers 401 with its resource metadata. A person with no workspace can authorize it. It lists `catalogue_search`, `catalogue_server` and `catalogue_install`, and search works. | 7, F3 | Passing (baseline go job) |
 | `TestM3_OwnerGatewaySchema` | `owner_gateways` is unique on `owner_account_id`, and `gateway_workspaces` on `(owner_gateway_id, workspace_id)`. `owner_gateway_connections` exists. The legacy `gateways` table gets no unique owner constraint. | 5.3 | Passing (baseline go job) |
 | `TestM3_OwnerGatewayEndpoint` | Two racing `POST /api/v1/me/owner-gateway` calls give one gateway. `/mcp/owner/{public_id}` is its own OAuth resource. A legacy gateway token is refused there. | 5.3, 7 | Passing (baseline go job) |
+| `TestM3_OwnerGatewaySignInAndCall` | The owner finishes the real OAuth flow for `/mcp/owner/{public_id}` (consent, then code exchange) and calls a tool of an attached workspace through `search_tools` and `call_tool`. File `acceptance_m3_test.go`. | 5.3, 7 | Failing on `main` at `8a892ee`: the owner-code exchange is unreachable, so it answers `invalid_grant` |
+| `TestM3_OwnerGatewayActsAsTheCaller` | The owner gateway acts as its own account. It never lists another member's personal connection. Once the account is removed from a workspace, nothing from that workspace is listed or callable. | 5.3 | Failing on `main` at `8a892ee`: it acts as any active owner of the workspace |
+| `TestM3_OwnerGatewayEnforcesThePlan` | When a workspace's free month is over and it has no paid plan, its gateways answer 402, and its tools can't be called through the owner gateway either. | 5.3 | Failing on `main` at `8a892ee`: the owner gateway has no plan check |
+| `TestM3_OwnerGatewayKeepsToolsApart` | When two attached workspaces expose a tool with the same name, the owner gateway lists both under distinct names, and each reaches its own workspace. | 5.3 | Failing on `main` at `8a892ee`: tools are keyed by name only |
 | `TestM4_CredentialModeSchema` | `connections.credential_mode` defaults to `shared` and is checked to `shared` or `per_member`. `member_credentials` is keyed on `(connection_id, principal_id)`, has row-level security with a policy, and has composite foreign keys to connections and principals. | 5.2 | Passing (baseline go job) |
 | `TestM4_MissingMemberCredentialNeverFallsBack` | In `per_member` mode, a member without a credential gets `member_connect_required`, and the provider is never called with the shared credential. | 2, 5.2 | Passing (baseline go job) |
 
