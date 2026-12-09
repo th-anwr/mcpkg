@@ -15,7 +15,7 @@
 #
 # cron:  */10 * * * *  cd /opt/mcpkg && ./scripts/alerts.sh
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 ALERT_URL="${ALERT_URL:-}"
 ALERT_TOKEN="${ALERT_TOKEN:-}"

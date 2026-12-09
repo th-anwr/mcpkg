@@ -25,7 +25,7 @@ case "$SRC" in
     aws s3 cp "$SRC/$latest" "$TMP/dump.sql.gz"
     ;;
   *)
-    latest="$(rsync "$SRC/" "$TMP/list/" 2>/dev/null; ls "$TMP/list" 2>/dev/null | grep '^mcpkg-.*\.sql\.gz$' | sort | tail -n 1)"
+    latest="$(rsync "$SRC/" "$TMP/list/" 2>/dev/null; find "$TMP/list" -maxdepth 1 -name 'mcpkg-*.sql.gz' -printf '%f\n' 2>/dev/null | sort | tail -n 1)"
     [ -n "$latest" ] || { echo "no dump found at $SRC" >&2; exit 1; }
     rsync -a "$SRC/$latest" "$TMP/dump.sql.gz"
     ;;
