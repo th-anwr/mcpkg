@@ -93,3 +93,29 @@ func TestMemberCredentialUsedWhenPresent(t *testing.T) {
 		t.Error("the provider ran a call after bob's credential was removed")
 	}
 }
+
+// TestMemberMissingCredentialRefused replicates the M4 gate's flow through the
+// world's own gateway (single upstream, no member credential): the call is
+// refused with member_connect_required and the provider sees nothing.
+func TestMemberMissingCredentialRefused(t *testing.T) {
+	up := newSecretUpstream(t, "shared-secret")
+	w := newWorld(t, up)
+	conn := w.connection("team", "workspace", w.aliceID, up.srv.URL)
+	w.setCredential(w.alice, conn, "shared-secret")
+	gw := w.gateway(w.alice, "Team", "shared", conn)
+	w.grant(fmt.Sprintf(`{"principal_id":%d,"gateway_id":%d}`, w.bobID, gw))
+	w.grant(fmt.Sprintf(`{"principal_id":%d,"connection_id":%d}`, w.bobID, conn))
+	if _, err := w.h.store.DB.ExecContext(w.ctx, `UPDATE connections SET credential_mode = 'per_member', version = version + 1 WHERE id = $1`, conn); err != nil {
+		t.Fatal(err)
+	}
+	token, endpoint := w.token(w.bob, gw)
+	s := w.session(endpoint, token)
+	before := up.calls.Load()
+	text, failed := callTool(w.ctx, s, fmt.Sprintf("c%d__echo", conn), map[string]any{"text": "x"})
+	if !failed || !strings.Contains(text, "member_connect_required") {
+		t.Fatalf("bob should be refused with member_connect_required; got %q (failed=%v)", text, failed)
+	}
+	if up.calls.Load() != before {
+		t.Error("the provider ran a call for bob with alice's shared credential")
+	}
+}
