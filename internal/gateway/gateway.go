@@ -213,11 +213,11 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 	_ = rows.Close()
 	for _, wsID := range wsIDs {
 		c, refuse, err := g.ownerCallerFor(ctx, wsID, oc.gatewayID, ownerAccountID)
-		if refuse != "" || err != nil {
+		if refuse != "" || err != nil || c.principalID == 0 {
 			if err != nil {
 				g.logErr("owner workspace "+strconv.FormatInt(wsID, 10), err)
 			}
-			continue // expired plan or the account no longer qualifies (detached)
+			continue // expired plan, or the account no longer qualifies (detached)
 		}
 		var conns []connection
 		err = console.InWorkspace(ctx, g.DB, wsID, func(tx *sql.Tx) error {
