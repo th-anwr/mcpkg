@@ -70,9 +70,10 @@ jobs:
       # checked with the image that deploy/docker-compose.yml runs.
       - name: Caddyfile validates
         run: |
-          image=$(sed -nE 's/^[[:space:]]+image:[[:space:]]*(caddy:[^[:space:]]+).*//p' deploy/docker-compose.yml | head -n 1)
+          image=$(sed -nE 's/^[[:space:]]+image:[[:space:]]*(caddy:[^[:space:]]+).*/\1/p' deploy/docker-compose.yml | head -n 1)
           test -n "$image"
-          docker run --rm -e DOMAIN=:80 -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$image"             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker run --rm -e DOMAIN=:80 -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$image" \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
   # Real installs in the Docker sandbox through the egress proxy, under plain
   # runc and under gVisor (the production runtime, SANDBOX_RUNTIME=runsc).
