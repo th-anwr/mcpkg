@@ -29,6 +29,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mcpkg/mcpkg/internal/audit"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mcpkg/mcpkg/internal/console"
@@ -488,10 +490,37 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			if !d.Allowed || d.RequireApproval {
 				state = "denied"
 			}
-			return tx.QueryRowContext(ctx, `INSERT INTO invocations (workspace_id, gateway_id, connection_id, principal_id, token_id, tool_name,
+			// Durable audit + outbox in the same transaction as the admission
+			// record (ADR-0011): if this write fails, the call is not sent.
+			var accountID int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(account_id, 0) FROM principals WHERE workspace_id = $1 AND id = $2`,
+				c.workspaceID, c.principalID).Scan(&accountID); err != nil {
+				return err
+			}
+			if err := tx.QueryRowContext(ctx, `INSERT INTO invocations (workspace_id, gateway_id, connection_id, principal_id, token_id, tool_name,
 					decision, grant_id, state, request_bytes, finished_at)
 				VALUES ($1, $2, $3, $4, NULLIF($5, 0), $6, $7, NULLIF($8, 0), $9, $10, CASE WHEN $9 = 'denied' THEN now() END) RETURNING id`,
-				c.workspaceID, c.gatewayID, conn.id, c.principalID, c.tokenID, tool, reason, d.GrantID, state, len(args)).Scan(&invID)
+				c.workspaceID, c.gatewayID, conn.id, c.principalID, c.tokenID, tool, reason, d.GrantID, state, len(args)).Scan(&invID); err != nil {
+				return err
+			}
+			evID, err := audit.Append(ctx, tx, audit.Event{
+				ActorKind: "principal", ActorID: c.principalID, AccountID: accountID,
+				WorkspaceID: c.workspaceID, GatewayID: c.gatewayID,
+				Action: "gateway.call.admit", Decision: reason, Stage: state,
+				Payload: map[string]any{"invocation_id": invID, "connection_id": conn.id, "tool": tool},
+			})
+			if err != nil {
+				return err
+			}
+			if state == "admitted" {
+				if err := audit.Outbox(ctx, tx, evID, "gateway.call.admitted",
+					map[string]any{"invocation_id": invID, "workspace_id": c.workspaceID, "gateway_id": c.gatewayID,
+						"connection_id": conn.id, "tool": tool, "principal_id": c.principalID},
+					"inv:"+strconv.FormatInt(invID, 10)); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			g.logErr("admit call", err)
