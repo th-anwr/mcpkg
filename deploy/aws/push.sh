@@ -59,14 +59,59 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   # were deleted but not committed (only possible with GATE_OVERRIDE).
   pack() { git ls-files -z --cached --others --exclude-standard | tar --null -T - --ignore-failed-read -czf -; }
 else
-  pack() { tar --exclude=./.env --exclude=./.git --exclude=./bin --exclude=./backups -czf - .; }
+  pack() { tar --exclude=./.env --exclude=./.env.owner --exclude=./.git --exclude=./bin --exclude=./backups -czf - .; }
 fi
 pack | ssh "${SSH_OPTS[@]}" "ubuntu@$HOST" 'sudo mkdir -p /opt/mcpkg && sudo tar -xzf - -C /opt/mcpkg'
 scp "${SSH_OPTS[@]}" -q "$ENV_TMP" "ubuntu@$HOST:/tmp/mcpkg.env"
 ssh "${SSH_OPTS[@]}" "ubuntu@$HOST" 'sudo install -m 600 /tmp/mcpkg.env /opt/mcpkg/.env && rm -f /tmp/mcpkg.env'
+# H1: the owner's database credentials go to the core only, never to workers.
+if [ "$ROLE" = "core" ] && [ -f .env.owner ]; then
+  scp "${SSH_OPTS[@]}" -q .env.owner "ubuntu@$HOST:/tmp/mcpkg.env.owner"
+  ssh "${SSH_OPTS[@]}" "ubuntu@$HOST" 'sudo install -m 600 /tmp/mcpkg.env.owner /opt/mcpkg/.env.owner && rm -f /tmp/mcpkg.env.owner'
+fi
 
 log "bootstrapping $ROLE on $HOST (first run builds images: ~5-10 min)"
 ssh "${SSH_OPTS[@]}" "ubuntu@$HOST" "sudo ROLE=$ROLE bash /opt/mcpkg/deploy/aws/bootstrap.sh"
+
+# H1 deploy check: owner credentials must reach no app container. Until the
+# roll-out creates .env.owner on the core, this only warns (step 1 deploys
+# with the old .env); afterwards it fails. The exec uses the same compose
+# arguments as bootstrap.sh.
+case "$ROLE" in
+  core)   NO_OWNER_SVC=web ;;
+  worker) NO_OWNER_SVC=worker-heavy ;;
+esac
+PROBE_HOST="$HOST"
+[ "$ROLE" = "worker" ] && PROBE_HOST="$CORE_PUBLIC_IP"
+COMPOSE_ARGS="-f /opt/mcpkg/deploy/docker-compose.yml --env-file /opt/mcpkg/.env"
+if [ "$ROLE" = "core" ] && ssh "${SSH_OPTS[@]}" "ubuntu@$HOST" "test -f /opt/mcpkg/.env.owner"; then
+  COMPOSE_ARGS="$COMPOSE_ARGS --env-file /opt/mcpkg/.env.owner"
+fi
+ENFORCE=0
+ssh "${SSH_OPTS[@]}" "ubuntu@$PROBE_HOST" "test -f /opt/mcpkg/.env.owner" && ENFORCE=1
+ENV_OK=1
+if ENV_OUT="$(ssh "${SSH_OPTS[@]}" "ubuntu@$HOST" "sudo docker compose $COMPOSE_ARGS exec -T $NO_OWNER_SVC env" 2>/dev/null)"; then
+  :
+else
+  ENV_OUT=""
+  ENV_OK=0
+fi
+if [ "$ENV_OK" != "1" ]; then
+  if [ "$ENFORCE" = "1" ]; then
+    die "couldn't read the environment of $NO_OWNER_SVC on $HOST"
+  fi
+  log "warning: couldn't read the environment of $NO_OWNER_SVC on $HOST (roll-out step 1: .env.owner not on the core yet)"
+else
+  LEAK="$(printf '%s\n' "$ENV_OUT" | grep -E '^(POSTGRES_PASSWORD|MIGRATOR_DATABASE_URL)=' || true)"
+  if [ -n "$LEAK" ]; then
+    if [ "$ENFORCE" = "1" ]; then
+      die "owner database credentials leaked into $NO_OWNER_SVC on $HOST: $LEAK"
+    fi
+    log "warning: $NO_OWNER_SVC on $HOST still holds owner credentials ($LEAK); finish roll-out step 4"
+  else
+    log "deploy check: no owner credentials in $NO_OWNER_SVC on $HOST"
+  fi
+fi
 
 if [ "$ROLE" = "core" ]; then
   echo

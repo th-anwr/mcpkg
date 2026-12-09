@@ -2,10 +2,11 @@
 #   default services: db, migrate, web, scheduler, light worker (health/enrich/render), caddy
 #   profile "heavy":  security + smoke worker and the egress proxy (same box, or spot workers)
 #
-#   docker compose -f deploy/docker-compose.yml --env-file .env up -d                 # core
-#   docker compose -f deploy/docker-compose.yml --env-file .env --profile heavy up -d # + heavy
+#   docker compose -f deploy/docker-compose.yml --env-file .env --env-file .env.owner up -d                 # core
+#   docker compose -f deploy/docker-compose.yml --env-file .env --env-file .env.owner --profile heavy up -d # + heavy
 #
-# On a separate spot worker, run only the heavy services, with DATABASE_URL pointing at the core box:
+# On a separate spot worker, run only the heavy services, with DATABASE_URL pointing at the core box.
+# Workers load .env only — never .env.owner (H1):
 #   docker compose -f deploy/docker-compose.yml --env-file .env --profile heavy up -d --no-deps worker-heavy egress-proxy
 # The sandbox image must exist on any box that runs worker-heavy:
 #   docker build -f sandbox/runner.Dockerfile -t mcpkg-runner:latest sandbox
@@ -21,6 +22,9 @@ x-app: &app
   env_file: ../.env
   # Docker already keeps and rotates stderr (below), so no log files inside containers.
   # Services that set their own `environment:` must merge *env: YAML merges are shallow.
+  # H1: app services (web, scheduler, workers) load .env only. The owner's
+  # database credentials live in .env.owner, passed on the core's compose
+  # command line (--env-file .env.owner) for db and migrate alone.
   environment: &env
     LOG_DIR: "-"
   restart: unless-stopped
@@ -35,7 +39,9 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: mcpkg
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # Optional (H1): workers run compose commands without .env.owner loaded;
+      # local development keeps the password in .env.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: mcpkg
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -56,8 +62,10 @@ services:
     restart: "no"
     depends_on:
       db: { condition: service_healthy }
-    # ADR-0009: migrations run as the owner role, not the restricted runtime
-    # role. MIGRATOR_DATABASE_URL defaults to DATABASE_URL in the app config.
+    # ADR-0009 + H1: migrations run as the owner role. The owner URL is passed
+    # on the core's compose command line (--env-file .env.owner), never listed
+    # as an env_file here — compose would then require the file for every
+    # command on every box, workers included.
     environment:
       <<: *env
       MIGRATOR_DATABASE_URL: ${MIGRATOR_DATABASE_URL:-${DATABASE_URL}}
