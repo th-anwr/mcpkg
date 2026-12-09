@@ -66,9 +66,12 @@ type Gateway struct {
 	limit *ratelimit.Limiter // per workspace (D02)
 }
 
+// toolsKey keys the tool cache: per member and per member-credential version
+// for per_member connections, so one member's list is never served to
+// another (R4).
 type toolsKey struct {
-	connection, version             int64
-	principalID, memberVersion      int64 // R4: per-member listings are keyed per member
+	connection, version        int64
+	principalID, memberVersion int64
 }
 
 type toolsEntry struct {
@@ -495,7 +498,7 @@ type exposed struct {
 // per_member connections the caller could use but has no credential for:
 // their real tools aren't listed (R7), a connect-first entry is shown, and
 // call_tool refuses the real names with member_connect_required.
-func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection) ([]exposed, []memberConn) {
+func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection, discovery bool) ([]exposed, []memberConn) {
 	var out []exposed
 	var members []memberConn
 	seen := map[string]bool{}
@@ -512,16 +515,23 @@ func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection
 			continue
 		}
 		tools, err := g.upstreamTools(ctx, caller{workspaceID: c.workspaceID, principalID: c.principalID, listing: true}, conn)
+		if errors.Is(err, errNoMemberCredential) && !discovery {
+			// Legacy direct mode (R7 tracked deviation): list the real tool
+			// names with the shared credential so the admission layer can
+			// refuse the call; no tool is ever invoked with it.
+			tools, err = g.upstreamTools(ctx, caller{workspaceID: c.workspaceID, listing: true}, conn)
+		}
 		if errors.Is(err, errNoMemberCredential) {
-			// R7: never list with the shared credential. The connect-first
-			// entry tells the member what to do; call_tool refuses the real
-			// names after its own access decision.
+			// R7 (discovery mode): never list with the shared credential. The
+			// connect-first entry tells the member what to do; call_tool
+			// refuses the real names after its own access decision.
 			name := exposedName(conn.id, "connect_first")
 			if !seen[name] && len(seen) < maxTools {
 				seen[name] = true
 				out = append(out, exposed{tool: &mcp.Tool{
 					Name:        name,
 					Description: describe(conn.name, "Connect your own account to use this connection's tools; the shared account is never used on your behalf."),
+					InputSchema: objectSchema(map[string]any{}),
 				}, handler: g.memberConnectHandler(c, conn)})
 				members = append(members, memberConn{workspaceID: c.workspaceID, gatewayID: c.gatewayID,
 					principalID: c.principalID, connID: conn.id})
@@ -577,7 +587,7 @@ func (g *Gateway) serverFor(ctx context.Context, c caller) *mcp.Server {
 		g.logErr("list connections", err)
 		return srv
 	}
-	tools, members := g.allowedTools(ctx, c, conns)
+	tools, members := g.allowedTools(ctx, c, conns, mode == "discovery")
 	if mode != "discovery" {
 		for _, t := range tools {
 			srv.AddTool(t.tool, t.handler)
