@@ -7,20 +7,26 @@
 	header @https Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	log {
 		output stdout
-		# Explicit field allowlist: no request URI (so no query strings, which
-		# carry OAuth codes and states on /auth/{provider}/callback and
-		# /oauth/upstream/callback) and no response headers (so no Location
-		# header, which carries the authorization code on /oauth/authorize).
-		# Gate: TestM1_CaddyKeepsOAuthCodesOutOfLogs (N44).
+		# The default encoder would log full request URIs (query strings carry
+		# OAuth codes and states on /auth/{provider}/callback and
+		# /oauth/upstream/callback) and response headers (the Location header
+		# carries the authorization code on /oauth/authorize). The filter
+		# encoder has no allowlist mode, so every sensitive field must be
+		# filtered or deleted explicitly:
+		#   - request>uri keeps the path but deletes the code and state query
+		#     parameters,
+		#   - request headers and response headers are dropped entirely.
+		# Gates: TestM1_CaddyKeepsOAuthCodesOutOfLogs (N44) and the caddy
+		# validate step in the docker CI job (B1).
 		format filter {
 			wrap console
 			fields {
-				request>remote_ip
-				request>method
-				request>host
-				status
-				duration
-				size
+				request>uri query {
+					delete code
+					delete state
+				}
+				request>headers delete
+				resp_headers delete
 			}
 		}
 	}
