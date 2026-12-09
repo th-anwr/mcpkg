@@ -54,6 +54,24 @@ func (a *API) clientDocumentURL() string {
 	return a.SiteURL + UpstreamClientPath
 }
 
+// refusePerMemberOAuth refuses provider-OAuth sign-in for per_member
+// connections (R2 follow-up): per-member OAuth doesn't exist yet, and a
+// provider account stored as the shared one would get the connection stuck.
+func (a *API) refusePerMemberOAuth(ctx context.Context, m Member, cid int64) error {
+	var mode string
+	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT credential_mode FROM connections WHERE workspace_id = $1 AND id = $2`,
+			m.WorkspaceID, cid).Scan(&mode)
+	})
+	if err != nil {
+		return err
+	}
+	if mode == "per_member" {
+		return apiError{http.StatusConflict, "per-member OAuth sign-in isn't built yet: this connection stays shared"}
+	}
+	return nil
+}
+
 // oauthTarget checks that the caller may manage the connection and returns
 // its endpoint.
 func (a *API) oauthTarget(ctx context.Context, m Member, cid int64) (string, error) {
@@ -110,6 +128,12 @@ func (a *API) startOAuth(w http.ResponseWriter, r *http.Request, acct authn.Acco
 	cid, ok := pathID(r, "connection")
 	if !ok {
 		writeErr(w, http.StatusNotFound, "no such connection")
+		return
+	}
+	// R2 follow-up: a per_member connection has no provider-OAuth sign-in
+	// yet; refuse at flow start so nobody gets stuck mid-flow.
+	if err := a.refusePerMemberOAuth(r.Context(), m, cid); err != nil {
+		a.respondErr(w, err)
 		return
 	}
 	var in struct {
@@ -308,6 +332,17 @@ func (a *API) upstreamCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := a.mayManageConnection(ctx, tx, m, f.connectionID); err != nil {
 			return err
+		}
+		// R2 follow-up: the connection may have switched to per_member while
+		// the flow was in flight; refuse to store the provider OAuth
+		// credential then, or the connection gets stuck on a shared account.
+		var mode string
+		if err := tx.QueryRowContext(ctx, `SELECT credential_mode FROM connections
+			WHERE workspace_id = $1 AND id = $2`, f.workspaceID, f.connectionID).Scan(&mode); err != nil {
+			return err
+		}
+		if mode == "per_member" {
+			return apiError{http.StatusConflict, "per-member OAuth sign-in isn't built yet: this connection stays shared"}
 		}
 		var version int64
 		err = tx.QueryRowContext(ctx, `SELECT version FROM connection_credentials WHERE workspace_id = $1 AND connection_id = $2 FOR UPDATE`,
