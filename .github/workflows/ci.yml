@@ -212,6 +212,19 @@ jobs:
           go test -tags acceptance ./internal/e2e -run '^TestM[0-9]_' -v -count=1 | tee acceptance.log
         env:
           TEST_DATABASE_URL: postgres://mcpkg:mcpkg@localhost:5432/mcpkg_test?sslmode=disable
+      # B1: Caddy must accept deploy/Caddyfile, checked with the image that
+      # deploy/docker-compose.yml runs. Moves into the docker job once it passes.
+      - name: Caddyfile validates
+        if: always()
+        run: |
+          image=$(sed -nE 's/^[[:space:]]+image:[[:space:]]*(caddy:[^[:space:]]+).*/\1/p' deploy/docker-compose.yml | head -n 1)
+          if [ -n "$image" ] && docker run --rm -e DOMAIN=:80 -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$image" \
+              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; then
+            echo "--- PASS: TestM1_CaddyfileValidates ($image)" >> acceptance.log
+          else
+            echo "--- FAIL: TestM1_CaddyfileValidates (${image:-no caddy image in deploy/docker-compose.yml})" >> acceptance.log
+            exit 1
+          fi
       - name: summary
         if: always()
         run: |
