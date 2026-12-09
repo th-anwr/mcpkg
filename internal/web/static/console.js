@@ -1677,6 +1677,7 @@
       denied: 'The sign-in was cancelled at the server.',
       issuer: 'The sign-in came back from a different authorization server, so mcpkg refused it.',
       forbidden: 'You can no longer manage that server, so the sign-in wasn’t saved.',
+      per_member: 'This connection uses per-member accounts, and per-member sign-in isn’t available yet, so the sign-in wasn’t saved. An admin can switch the connection back to shared.',
       failed: 'The server’s sign-in didn’t complete. Try again.',
     };
     toast(msgs[bad] || msgs.failed, 'bad');

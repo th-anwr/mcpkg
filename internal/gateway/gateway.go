@@ -260,8 +260,9 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 		for _, conn := range conns {
 			ts, err := g.upstreamTools(ctx, caller{workspaceID: wsID, principalID: c.principalID, listing: true}, conn)
 			if errors.Is(err, errNoMemberCredential) {
-				// Nit: the owner sees a connect hint, not a silent skip.
-				name := exposedName(conn.id, "connect_first")
+				// The owner sees a connect hint, named like the other owner-gateway
+				// tools, instead of a silent skip.
+				name := "connect_first@w" + strconv.FormatInt(wsID, 10) + "_c" + strconv.FormatInt(conn.id, 10)
 				if !seen[name] {
 					seen[name] = true
 					tools = append(tools, exposed{tool: &mcp.Tool{
