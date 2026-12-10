@@ -61,3 +61,23 @@ outbox rows committed in the same transaction as the change they describe.
 - Retention follows the handoff defaults (customer audit 90 days, jobs 14 days
   for terminal unreferenced rows) — implemented with the same migration,
   configurable.
+
+## Status (M4)
+
+Retention is built (migration 024):
+
+- The scheduler's housekeeping pass, every 10 minutes, calls
+  `mcpkg_audit_prune` as `mcpkg_app`. It deletes audit events older than
+  `AUDIT_RETENTION_DAYS` (default 90), oldest first, in batches of 5,000, at
+  most 100 batches a pass.
+- The helper never deletes an event younger than 90 days, whatever it's asked,
+  so the runtime role still can't erase recent history. That role still has
+  no UPDATE or DELETE on `audit_events`.
+- An event's outbox rows go with it, delivered or not. No relay reads the
+  outbox yet; once one does, a relay that's down for longer than the
+  retention loses those deliveries.
+- Jobs: the same pass deletes done jobs after 7 days and dead jobs after 30
+  (`queue.Cleanup`), not the 14 days above.
+- The disk alert is in `scripts/alerts.sh`: 80% of the root filesystem.
+
+Gate: `TestM1_AuditAndOutboxRowsExpire`.

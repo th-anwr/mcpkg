@@ -118,6 +118,35 @@ func Outbox(ctx context.Context, q Executor, eventID, topic string, payload map[
 	return err
 }
 
+// MinRetentionDays is the shortest audit retention: mcpkg_audit_prune never
+// deletes an event younger than this (ADR-0011: customer audit 90 days).
+const MinRetentionDays = 90
+
+// pruneBatch is how many events one mcpkg_audit_prune call deletes, each call
+// in its own short transaction.
+const pruneBatch = 5000
+
+// pruneBatches caps one Prune pass; the next housekeeping pass goes on.
+const pruneBatches = 100
+
+// Prune deletes audit events older than keepDays, with their outbox rows,
+// through mcpkg_audit_prune, and returns how many events it deleted. It takes
+// a pool, not a transaction, so each batch commits on its own.
+func Prune(ctx context.Context, db *sql.DB, keepDays int) (int64, error) {
+	var total int64
+	for i := 0; i < pruneBatches; i++ {
+		var n int64
+		if err := db.QueryRowContext(ctx, `SELECT mcpkg_audit_prune($1, $2)`, keepDays, pruneBatch).Scan(&n); err != nil {
+			return total, err
+		}
+		total += n
+		if n < pruneBatch {
+			break
+		}
+	}
+	return total, nil
+}
+
 func nullInt(v int64) any {
 	if v == 0 {
 		return nil

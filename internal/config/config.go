@@ -3,9 +3,12 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/mcpkg/mcpkg/internal/audit"
 )
 
 // Config is the full runtime configuration. Every field has a safe default
@@ -82,6 +85,11 @@ type Config struct {
 	BrokerKeyMaster string
 	Addr            string
 	LogLevel        string
+
+	// AuditRetentionDays is how long audit events and their outbox rows stay
+	// (ADR-0011); the scheduler deletes older ones. At least
+	// audit.MinRetentionDays; zero means that minimum.
+	AuditRetentionDays int
 }
 
 // Load reads the environment.
@@ -138,6 +146,8 @@ func Load() Config {
 		BrokerKeyMaster: os.Getenv("BROKER_KEY_MASTER"),
 		Addr:            env("ADDR", ":8080"),
 		LogLevel:        env("LOG_LEVEL", "info"),
+
+		AuditRetentionDays: envInt("AUDIT_RETENTION_DAYS", audit.MinRetentionDays),
 	}
 	contact := "+" + c.SiteURL
 	if c.ContactEmail != "" {
@@ -171,6 +181,10 @@ func (c Config) Validate() error {
 	}
 	if strings.HasPrefix(c.SiteURL, "https://") && c.BrokerKeyMaster != "" {
 		return errors.New("BROKER_KEY_MASTER is a development-only software key service (ADR-0010); production must use the managed KMS adapter")
+	}
+	// Zero is unset: the scheduler then keeps the minimum.
+	if c.AuditRetentionDays != 0 && c.AuditRetentionDays < audit.MinRetentionDays {
+		return fmt.Errorf("AUDIT_RETENTION_DAYS is %d; audit events stay at least %d days (ADR-0011)", c.AuditRetentionDays, audit.MinRetentionDays)
 	}
 	return nil
 }

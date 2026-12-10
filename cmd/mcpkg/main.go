@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/mcpkg/mcpkg/internal/app"
+	"github.com/mcpkg/mcpkg/internal/audit"
 	"github.com/mcpkg/mcpkg/internal/config"
 	"github.com/mcpkg/mcpkg/internal/db"
 	"github.com/mcpkg/mcpkg/internal/finder"
@@ -265,6 +266,12 @@ func cmdScheduler(ctx context.Context, cfg config.Config, log *slog.Logger, args
 			}
 			if n, err := a.Queue.Cleanup(ctx, 7*24*time.Hour); err == nil && n > 0 {
 				log.Info("cleaned finished jobs", "jobs", n)
+			}
+			// Audit retention (ADR-0011, M4): expired events and their outbox rows.
+			if n, err := audit.Prune(ctx, a.DB, cfg.AuditRetentionDays); err != nil {
+				log.Warn("audit retention failed", "err", err, "deleted", n)
+			} else if n > 0 {
+				log.Info("deleted expired audit events", "events", n, "keep_days", cfg.AuditRetentionDays)
 			}
 			// Self-healing: tools whose scheduled re-check got lost are queued again (at most once per window).
 			if days := a.Pipe.Recheck.HealthEveryDays; days > 0 {
