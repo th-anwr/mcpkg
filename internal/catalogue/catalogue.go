@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/mcpkg/mcpkg/internal/installgen"
 	"github.com/mcpkg/mcpkg/internal/mcpauth"
+	"github.com/mcpkg/mcpkg/internal/ratelimit"
 	"github.com/mcpkg/mcpkg/internal/store"
 )
 
@@ -29,11 +31,15 @@ type Server struct {
 	SiteURL string
 	Log     *slog.Logger
 	Now     func() time.Time
+
+	// accountLimit limits each account's calls, from whatever addresses
+	// (N4); the web server limits each address before this.
+	accountLimit *ratelimit.Limiter
 }
 
 // New returns a catalogue connector.
 func New(db *sql.DB, siteURL string, log *slog.Logger) *Server {
-	return &Server{DB: db, SiteURL: siteURL, Log: log, Now: time.Now}
+	return &Server{DB: db, SiteURL: siteURL, Log: log, Now: time.Now, accountLimit: ratelimit.New(600/3600.0, 120)}
 }
 
 // Handler authenticates the caller's OAuth access token, then serves a
@@ -50,9 +56,16 @@ func (s *Server) Handler() http.Handler {
 			s.deny(w, "sign in with OAuth first (see the resource metadata)")
 			return
 		}
-		if err := mcpauth.VerifyCatalogueToken(r.Context(), s.DB, token, s.Now()); err != nil {
+		account, err := mcpauth.VerifyCatalogueToken(r.Context(), s.DB, token, s.Now())
+		if err != nil {
 			s.deny(w, "this access token is unknown, revoked or expired")
 			return
+		}
+		if s.accountLimit != nil {
+			if ok, wait := s.accountLimit.Allow("account:" + strconv.FormatInt(account, 10)); !ok {
+				ratelimit.RetryAfter(w, wait, "too many requests for your account")
+				return
+			}
 		}
 		mcpHandler.ServeHTTP(w, r)
 	})

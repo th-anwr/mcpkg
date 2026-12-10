@@ -829,16 +829,21 @@ func VerifyAccessToken(ctx context.Context, db *sql.DB, token string, now time.T
 }
 
 // VerifyCatalogueToken checks an access token for the catalogue connector
-// (ADR-0013). There is no workspace or plan behind it.
-func VerifyCatalogueToken(ctx context.Context, db *sql.DB, token string, now time.Time) error {
+// (ADR-0013) and returns the account it belongs to (N3). There is no
+// workspace or plan behind it.
+func VerifyCatalogueToken(ctx context.Context, db *sql.DB, token string, now time.Time) (int64, error) {
 	var expires time.Time
 	var revoked bool
-	err := db.QueryRowContext(ctx, `SELECT access_expires_at, revoked FROM mcpkg_catalogue_access_token($1)`, hashOf(token)).
-		Scan(&expires, &revoked)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (revoked || !now.Before(expires))) {
-		return ErrInvalidToken
+	var account sql.NullInt64
+	err := db.QueryRowContext(ctx, `SELECT access_expires_at, revoked, account_id FROM mcpkg_catalogue_access_token($1)`, hashOf(token)).
+		Scan(&expires, &revoked, &account)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (revoked || !now.Before(expires) || !account.Valid)) {
+		return 0, ErrInvalidToken
 	}
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return account.Int64, nil
 }
 
 // CatalogueConnection is one live catalogue connector authorization of an

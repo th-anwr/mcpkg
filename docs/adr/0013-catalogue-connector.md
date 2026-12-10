@@ -62,3 +62,11 @@ Catalogue codes and tokens now belong to the account that approved them
   so it deleted them; their clients sign in again.
 
 Gate: `TestM2_CatalogueTokensBelongToAnAccount`.
+
+## Status (N4)
+
+The connector is rate-limited twice: the web server limits each address,
+and the connector then limits each account, 600 calls an hour in bursts of
+120, from whatever addresses (migration 027 returns the token's account).
+Gates: `TestM2_CatalogueConnectorIsRateLimited`,
+`TestM2_CatalogueIsRateLimitedPerAccount`.
