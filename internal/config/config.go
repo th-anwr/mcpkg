@@ -72,6 +72,10 @@ type Config struct {
 	SessionSecret                      string // signs the sign-in round-trip cookie
 	// CustodyKey seals connection credentials (ADR-0004): base64 of 32 random bytes.
 	CustodyKey string
+	// KMSKeyID turns on the managed KMS key service for envelope-v2
+	// credentials (ADR-0010): the ARN or alias of a symmetric KMS key that the
+	// owner provisions. Empty leaves it off.
+	KMSKeyID string
 	// BrokerKeyMaster is the DEV-ONLY software key service for envelope-v2
 	// credentials (ADR-0010). Production uses the managed KMS adapter; a
 	// https site configured with this is refused by Validate.
@@ -130,6 +134,7 @@ func Load() Config {
 		GoogleClientID: os.Getenv("GOOGLE_CLIENT_ID"), GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
 		SessionSecret:   os.Getenv("SESSION_SECRET"),
 		CustodyKey:      os.Getenv("CUSTODY_KEY"),
+		KMSKeyID:        os.Getenv("KMS_KEY_ID"),
 		BrokerKeyMaster: os.Getenv("BROKER_KEY_MASTER"),
 		Addr:            env("ADDR", ":8080"),
 		LogLevel:        env("LOG_LEVEL", "info"),
@@ -160,6 +165,9 @@ const DefaultDatabaseURL = "postgres://postgres:postgres@127.0.0.1:5432/mcpkg?ss
 func (c Config) Validate() error {
 	if strings.HasPrefix(c.SiteURL, "https://") && c.DatabaseURL == DefaultDatabaseURL {
 		return errors.New("SITE_URL is https but DATABASE_URL is the development default: set DATABASE_URL in .env")
+	}
+	if strings.TrimSpace(c.KMSKeyID) != "" && c.BrokerKeyMaster != "" {
+		return errors.New("set KMS_KEY_ID or BROKER_KEY_MASTER, not both: envelope-v2 credentials use one key service (ADR-0010)")
 	}
 	if strings.HasPrefix(c.SiteURL, "https://") && c.BrokerKeyMaster != "" {
 		return errors.New("BROKER_KEY_MASTER is a development-only software key service (ADR-0010); production must use the managed KMS adapter")

@@ -62,3 +62,46 @@ runtime role that can decrypt is the whole web process.
   are covered by custody/broker unit tests in the implementation PR.
 - Deploy steps (KMS key ARN, workload identity) go in the implementation PR
   description; the dev fake is rejected in production configuration.
+
+## Status (H2)
+
+What is built, and what isn't yet:
+
+- **Writes go through the broker.** The console seals shared credentials with
+  `broker.SealCredential`: envelope v2 when a key service is configured, and
+  v1 under `CUSTODY_KEY` otherwise. Member credentials are v2 only, through
+  the broker's key service. Existing v1 rows keep opening through the legacy
+  decoder, and become v2 the next time their credential is set. The batch
+  migration in decision 5 isn't built.
+- **The broker is still in-process.** `internal/broker` is a package inside
+  the web process, not a separate process or database role. It centralizes
+  decryption, but a compromise of the web process still reaches the key
+  service. The isolated broker stays a later milestone.
+- **OAuth tokens bypass the broker.** The `upstream` package seals and opens
+  OAuth provider tokens with `CUSTODY_KEY` (v1), in both the console and the
+  gateway.
+- **The KMS adapter** is `internal/custody/awskms`, and it is off until
+  `KMS_KEY_ID` is set. It wraps each DEK with KMS `Encrypt` and unwraps it
+  with `Decrypt`, pinned to the configured key. The encryption context is
+  `mcpkg-binding`, the SHA-256 of the envelope's binding, so KMS refuses to
+  unwrap a DEK under any other binding, and CloudTrail never sees the
+  binding itself. Startup wraps and unwraps a test DEK, and stops if that
+  fails. `KMS_KEY_ID` and `BROKER_KEY_MASTER` can't both be set.
+
+Deploy steps, for the owner (mcpkg creates no AWS resources):
+
+1. Create a symmetric encryption KMS key in the core box's region. Set
+   `KMS_KEY_ID` to its ARN, which names the region. With an alias instead,
+   also set `AWS_REGION`.
+2. Give the web process AWS credentials allowed only `kms:Encrypt` and
+   `kms:Decrypt` on that key. `deploy/aws/launch.sh` attaches no instance
+   role and sets `HttpPutResponseHopLimit=1`, so today no container reaches
+   the instance metadata service.
+   - The simplest way is to attach a role to the core box only, and raise
+     that box's hop limit to 2.
+   - Any container on the core box that can reach the metadata service could
+     then use the role. Keep the role's policy to this one key, and check
+     first which containers run there.
+   - Don't put AWS access keys in `.env`: `push.sh` copies it to every box,
+     workers included.
+3. Restart web. New and re-set credentials are then v2.

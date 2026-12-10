@@ -33,6 +33,7 @@ import (
 	"github.com/mcpkg/mcpkg/internal/config"
 	"github.com/mcpkg/mcpkg/internal/console"
 	"github.com/mcpkg/mcpkg/internal/custody"
+	"github.com/mcpkg/mcpkg/internal/custody/awskms"
 	"github.com/mcpkg/mcpkg/internal/egress"
 	"github.com/mcpkg/mcpkg/internal/gateway"
 	"github.com/mcpkg/mcpkg/internal/mcpauth"
@@ -306,12 +307,25 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Gateway.SiteURL = cfg.SiteURL
 			s.Catalogue = catalogue.New(st.DB, cfg.SiteURL, log)
 			// ADR-0010/0015: envelope-v2 credentials unwrap through the
-			// broker's key service; the console seals member credentials
-			// through the same broker. BROKER_KEY_MASTER is the dev software
-			// service; production gets the managed KMS adapter (Validate
-			// refuses the dev key on https sites).
+			// broker's key service, and the console seals shared and member
+			// credentials through the same broker (H2). KMS_KEY_ID turns on
+			// the managed KMS adapter. BROKER_KEY_MASTER is the dev software
+			// service, which Validate refuses on https sites. With neither,
+			// the broker seals v1 with CUSTODY_KEY, as before.
 			bk := broker.New(st.DB, nil, key, log)
-			if cfg.BrokerKeyMaster != "" {
+			switch {
+			case strings.TrimSpace(cfg.KMSKeyID) != "":
+				kctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				kk, err := awskms.New(kctx, cfg.KMSKeyID)
+				if err == nil {
+					err = kk.Check(kctx)
+				}
+				cancel()
+				if err != nil {
+					return nil, fmt.Errorf("KMS_KEY_ID: %w", err)
+				}
+				bk = broker.New(st.DB, kk, key, log)
+			case cfg.BrokerKeyMaster != "":
 				sw, err := custody.NewSoftwareKeys(cfg.BrokerKeyMaster)
 				if err != nil {
 					return nil, err

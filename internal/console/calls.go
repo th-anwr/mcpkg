@@ -13,6 +13,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/mcpkg/mcpkg/internal/authn"
+	"github.com/mcpkg/mcpkg/internal/broker"
 	"github.com/mcpkg/mcpkg/internal/custody"
 	"github.com/mcpkg/mcpkg/internal/policy"
 	"github.com/mcpkg/mcpkg/internal/upstream"
@@ -51,7 +52,7 @@ var reservedHeaders = map[string]bool{
 // putCredential stores the secret mcpkg sends to the upstream server for one
 // connection. The value is sealed at once and never returned (§8).
 func (a *API) putCredential(w http.ResponseWriter, r *http.Request, acct authn.Account, m Member) {
-	if a.Custody == nil {
+	if a.Custody == nil && (a.Broker == nil || a.Broker.Keys == nil) {
 		writeErr(w, http.StatusServiceUnavailable, "credential storage is not configured on this server")
 		return
 	}
@@ -98,25 +99,13 @@ func (a *API) putCredential(w http.ResponseWriter, r *http.Request, acct authn.A
 		if err := a.mayManageConnection(ctx, tx, m, cid); err != nil {
 			return err
 		}
-		var version int64
-		err := tx.QueryRowContext(ctx, `SELECT version FROM connection_credentials WHERE workspace_id = $1 AND connection_id = $2 FOR UPDATE`,
-			m.WorkspaceID, cid).Scan(&version)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+		// H2, ADR-0010: the broker seals the credential, as envelope v2 when a
+		// key service is configured and as v1 with the server key otherwise.
+		bk := a.Broker
+		if bk == nil {
+			bk = broker.New(a.DB, nil, a.Custody, a.Log)
 		}
-		version++
-		sealed, err := a.Custody.Seal([]byte(in.Value), custody.Binding{WorkspaceID: m.WorkspaceID, ConnectionID: cid,
-			Version: version, Kind: in.Kind, HeaderName: in.HeaderName})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO connection_credentials
-				(connection_id, workspace_id, kind, header_name, key_id, nonce, ciphertext, version, updated_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			ON CONFLICT (connection_id) DO UPDATE SET kind = EXCLUDED.kind, header_name = EXCLUDED.header_name,
-				key_id = EXCLUDED.key_id, nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext,
-				version = EXCLUDED.version, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-			cid, m.WorkspaceID, in.Kind, in.HeaderName, sealed.KeyID, sealed.Nonce, sealed.Ciphertext, version, m.PrincipalID); err != nil {
+		if _, err := bk.SealCredential(ctx, tx, m.WorkspaceID, cid, in.Kind, in.HeaderName, in.Value, m.PrincipalID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE connections SET status = 'ready' WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, cid); err != nil {

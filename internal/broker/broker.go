@@ -182,7 +182,9 @@ func (b *Broker) SealCredential(ctx context.Context, q Executor, workspaceID, co
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (connection_id) DO UPDATE SET kind = EXCLUDED.kind, header_name = EXCLUDED.header_name,
 			key_id = EXCLUDED.key_id, nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext,
-			version = EXCLUDED.version, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+			version = EXCLUDED.version, updated_by = EXCLUDED.updated_by, updated_at = now(),
+			envelope_version = 'v1', wrapped_dek = NULL, wrap_key_ref = '', wrap_version = 0, key_version = 0,
+			credential_revision = 1`,
 		connectionID, workspaceID, kind, headerName, sealed.KeyID, sealed.Nonce, sealed.Ciphertext, version, updatedBy)
 	return version, err
 }
