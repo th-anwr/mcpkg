@@ -119,6 +119,23 @@ fi
 
 step "starting $ROLE services"
 if [ "$ROLE" = "core" ]; then
+  # H1b: on a fresh core, run the migrations first (migration 013 creates
+  # mcpkg_app), set the runtime role's password, then start the rest. The
+  # password is passed over psql's stdin — never a command line or a log.
+  $COMPOSE up -d db
+  $COMPOSE up migrate
+  APP_PW="$(envget APP_DATABASE_PASSWORD)"
+  if [ -n "$APP_PW" ]; then
+    FRESH="$($COMPOSE exec -T db psql -U mcpkg -tAc "SELECT rolpassword IS NULL FROM pg_authid WHERE rolname = 'mcpkg_app'" 2>/dev/null || echo f)"
+    if [ "$FRESH" = "t" ]; then
+      $COMPOSE exec -T db psql -U mcpkg -v ON_ERROR_STOP=1 >/dev/null <<SQL
+ALTER ROLE mcpkg_app LOGIN PASSWORD '$APP_PW';
+SQL
+      step "set the mcpkg_app password from .env (APP_DATABASE_PASSWORD)"
+    fi
+  else
+    echo "warning: APP_DATABASE_PASSWORD is unset in .env; on a fresh core set the mcpkg_app password before web can start" >&2
+  fi
   if [ "$HEAVY_ON_CORE" = "1" ]; then $COMPOSE --profile heavy up -d; else $COMPOSE up -d; fi
 else
   $COMPOSE --profile heavy up -d --no-deps worker-heavy egress-proxy
