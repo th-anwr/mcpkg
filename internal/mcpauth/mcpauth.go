@@ -101,7 +101,7 @@ func (s *Server) Routes(mux *http.ServeMux) {
 // limited applies a per-client-IP limit.
 func limited(l *ratelimit.Limiter, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if ok, wait := l.Allow(ratelimit.ClientIP(r)); !ok {
+		if ok, wait := l.Allow(ratelimit.Key(r)); !ok {
 			ratelimit.RetryAfter(w, wait, "too many requests; try again shortly")
 			return
 		}

@@ -6,10 +6,16 @@ package ratelimit
 import (
 	"net"
 	"net/http"
+	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
+
+// maxKeys bounds the keys a Limiter stores (M2), so that a flood of new
+// addresses can't grow its memory without bound.
+const maxKeys = 100000
 
 // Limiter allows rate events per second per key, with bursts up to burst.
 type Limiter struct {
@@ -38,15 +44,13 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	defer l.mu.Unlock()
 	now := l.Now()
 	if now.Sub(l.lastGC) > time.Minute {
-		for k, b := range l.buckets {
-			if now.Sub(b.last) > 10*time.Minute {
-				delete(l.buckets, k)
-			}
-		}
-		l.lastGC = now
+		l.gc(now)
 	}
 	b, ok := l.buckets[key]
 	if !ok {
+		if len(l.buckets) >= maxKeys {
+			l.evict(now)
+		}
 		b = &bucket{tokens: l.burst, last: now}
 		l.buckets[key] = b
 	}
@@ -60,6 +64,46 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 		return true, 0
 	}
 	return false, time.Duration((1 - b.tokens) / l.rate * float64(time.Second))
+}
+
+// gc drops the keys that have been idle for 10 minutes.
+func (l *Limiter) gc(now time.Time) {
+	for k, b := range l.buckets {
+		if now.Sub(b.last) > 10*time.Minute {
+			delete(l.buckets, k)
+		}
+	}
+	l.lastGC = now
+}
+
+// evict makes room for a new key once maxKeys are stored: it drops the idle
+// keys and, if that isn't enough, the least recently used tenth. A dropped
+// key starts again with a full bucket.
+func (l *Limiter) evict(now time.Time) {
+	l.gc(now)
+	if len(l.buckets) < maxKeys {
+		return
+	}
+	keys := make([]string, 0, len(l.buckets))
+	for k := range l.buckets {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return l.buckets[keys[i]].last.Before(l.buckets[keys[j]].last) })
+	for _, k := range keys[:len(keys)/10] {
+		delete(l.buckets, k)
+	}
+}
+
+// Key is the address a per-address limit counts: ClientIP, except that an
+// IPv6 address counts as its /64, the block one host usually gets (M2).
+func Key(r *http.Request) string {
+	ip := ClientIP(r)
+	if a, err := netip.ParseAddr(ip); err == nil && a.Is6() && !a.Is4In6() {
+		if p, err := a.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return ip
 }
 
 // ClientIP is the visitor's address. Behind Caddy the last X-Forwarded-For

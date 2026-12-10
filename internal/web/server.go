@@ -95,11 +95,17 @@ type Server struct {
 
 	// Per-address limits on the public, unauthenticated surfaces (handoff S4,
 	// gate TestM1_RateLimitsOnPublicEndpoints). In-memory per process; keyed by
-	// ratelimit.ClientIP, which trusts the last X-Forwarded-For hop — correct
+	// ratelimit.Key (IPv6 by /64), which trusts the last X-Forwarded-For hop — correct
 	// only while Caddy is the sole edge (issue N26 in ISSUES-NEW).
 	searchLimit *ratelimit.Limiter // /api/search: bursts of scrapers
 	startLimit  *ratelimit.Limiter // /auth/{provider}/start: sign-in brute force
 	submitLimit *ratelimit.Limiter // POST /submit: submission spam
+
+	// pageSearchLimit limits GET /search, the HTML search page (M2).
+	pageSearchLimit *ratelimit.Limiter
+
+	// catalogueLimit limits /mcp/catalogue, the catalogue connector (N4).
+	catalogueLimit *ratelimit.Limiter
 
 	srcMu       sync.Mutex
 	srcCounts   map[string]int // tools per discovery source; nil until the first count
@@ -288,9 +294,13 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 		// local overload protection; they reset on restart and multiply with
 		// replicas (handoff section 6).
 		searchLimit: ratelimit.New(120/3600.0, 120), // search: 2/min sustained, bursts of 120
-		startLimit:  ratelimit.New(10/3600.0, 10),   // sign-in start: 10/hour per address
+		startLimit:  ratelimit.New(60/3600.0, 30),   // sign-in start: 60/hour per address, shared by offices and carrier NAT (M2)
 		submitLimit: ratelimit.New(10/3600.0, 10),   // submit: matches the DB cap of 10/hour per client
 	}
+	// The HTML search page: 5/min sustained, bursts of 60 (M2). The catalogue
+	// connector, which agents call in bursts: 10/min sustained, bursts of 120 (N4).
+	s.pageSearchLimit = ratelimit.New(300/3600.0, 60)
+	s.catalogueLimit = ratelimit.New(600/3600.0, 120)
 	if st != nil {
 		s.Auth = authn.New([]*authn.Provider{authn.GitHub(cfg.GitHubClientID, cfg.GitHubClientSecret), authn.Google(cfg.GoogleClientID, cfg.GoogleClientSecret)},
 			authn.DBStore{DB: st.DB}, cfg.SiteURL, cfg.SessionSecret, log)
@@ -442,13 +452,17 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		switch {
 		case r.URL.Path == "/api/search":
 			lim = s.searchLimit
+		case r.Method == http.MethodGet && r.URL.Path == "/search":
+			lim = s.pageSearchLimit
+		case r.URL.Path == "/mcp/catalogue":
+			lim = s.catalogueLimit
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/auth/") && strings.HasSuffix(r.URL.Path, "/start"):
 			lim = s.startLimit
 		case r.Method == http.MethodPost && r.URL.Path == "/submit":
 			lim = s.submitLimit
 		}
 		if lim != nil {
-			if ok, wait := lim.Allow(ratelimit.ClientIP(r)); !ok {
+			if ok, wait := lim.Allow(ratelimit.Key(r)); !ok {
 				ratelimit.RetryAfter(w, wait, "too many requests from your address")
 				return
 			}
