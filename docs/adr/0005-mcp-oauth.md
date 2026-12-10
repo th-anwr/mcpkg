@@ -17,7 +17,7 @@ Gateway tokens (ADR-0004) work in Claude Code, Cursor and other clients that let
   - An unknown client or redirect URI is shown on our own page and never redirected (RFC 6749 4.1.2.1).
 - **Tokens.**
   - Authorization codes are single-use and last 10 minutes.
-  - Access tokens (`mcpkg_oat_`) last 1 hour. Refresh tokens (`mcpkg_ort_`) last 30 days and rotate on every use. Presenting a refresh token that was already used revokes the whole chain.
+  - Access tokens (`mcpkg_oat_`) last 15 minutes (handoff S5; they lasted 1 hour at first). Refresh tokens (`mcpkg_ort_`) last 30 days and rotate on every use. Presenting a refresh token that was already used revokes the whole chain.
   - Every code and token is bound to one gateway, member and client; only hashes are stored.
 - **At the gateway.** OAuth access tokens and gateway tokens go through the same checks: the token's own gateway only, the plan, and current gateway access. Calls are checked by `DecideCall` as before. Usage rows record the member; `token_id` stays empty for OAuth calls.
 - **CORS.** The discovery documents and the register and token endpoints allow any origin, for browser-based clients. None of them uses cookies.

@@ -40,9 +40,11 @@ workspace.
   workspace scope, and only the `tools` table is read.
 - Adding a future platform resource is one new resource constant plus the
   same resource-scoped row shape.
-- Token rows without a workspace are invisible to the gateway path
-  (`mcpkg_oauth_access_token` joins the gateway), so a catalogue token cannot
-  open a workspace gateway.
+- A catalogue token can't open a workspace gateway: `mcpkg_oauth_access_token`
+  matches gateway tokens only (`resource = ''`), so the gateway answers 401
+  (N6; before migration 026 it matched any token and the gateway answered
+  500). A `CHECK` on `oauth_codes` and `oauth_tokens` ties each resource to
+  its columns (N7).
 
 ## Status (N3)
 
