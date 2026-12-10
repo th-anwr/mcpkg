@@ -107,6 +107,13 @@ Nightly database backup on the core box:
 ./deploy/aws/ssh.sh core "echo '15 3 * * * root cd /opt/mcpkg && ./scripts/backup.sh >> /var/log/mcpkg-backup.log 2>&1' | sudo tee /etc/cron.d/mcpkg-backup"
 ```
 
+Alerts every 10 minutes, once `ALERT_HEARTBEAT_URL` and `ALERT_URL` are in `.env`.
+ADR-0012 lists the steps, including the dead-man switch:
+
+```bash
+./deploy/aws/ssh.sh core "echo '*/10 * * * * root cd /opt/mcpkg && ./scripts/alerts.sh >> /var/log/mcpkg-alerts.log 2>&1' | sudo tee /etc/cron.d/mcpkg-alerts"
+```
+
 That's it for tonight. Running cost: about $0.60/day for the core box and about $2–2.50/day per spot worker.
 
 ## Tomorrow morning (5 min)

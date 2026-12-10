@@ -1005,6 +1005,20 @@ the RPO/RTO times here.
 Runbook: on a red alert, contain first (stop workers, free disk, rotate
 credentials per the alert name), then record the recovery in this file.
 
+**Update (H4, H5):** the first versions had gaps. They're fixed, and ADR-0012's
+status section lists the changes and the owner's deploy steps.
+
+- From cron, both scripts ran with no settings, because cron loads no env file.
+- The alerts went silent with the core, and a still-failing check exited 0.
+- The health probe used port 8080, which isn't published on the host.
+- The queue alert fired whenever the heavy workers were off, which is normal.
+- The drill could pass a broken restore: it ran without `ON_ERROR_STOP` and
+  without the roles the grants name, and its only checks were canary queries.
+
+Now alerts.sh pings a dead-man switch, and the drill checks each restore
+against a manifest that backup.sh records at dump time. The drill runs off
+the core.
+
 ### N45 (Medium): the restricted runtime role needs its password and two database URLs on deploy (M1, ADR-0009; H1)
 
 Migration 013 creates `mcpkg_app` (`NOLOGIN`, no password) and revokes `CREATE`
