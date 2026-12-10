@@ -388,6 +388,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /submit", s.submitPost)
 	mux.HandleFunc("GET /signin", s.signin)
 	mux.HandleFunc("GET /account", s.account)
+	mux.HandleFunc("POST /account/catalogue/revoke", s.accountCatalogueRevoke)
 	mux.HandleFunc("POST /signout", s.signout)
 	mux.HandleFunc("GET /console", s.consolePage)
 	mux.HandleFunc("GET /invite", s.invitePage)
@@ -541,6 +542,9 @@ type pageData struct {
 	Form    string
 	Reviews []store.ReviewItem
 	Status  int
+
+	// Catalogue lists the signed-in account's catalogue connections (N3).
+	Catalogue []mcpauth.CatalogueConnection
 }
 
 func (s *Server) base(title, desc string) pageData {

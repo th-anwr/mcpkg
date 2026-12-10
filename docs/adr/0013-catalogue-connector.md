@@ -43,3 +43,20 @@ workspace.
 - Token rows without a workspace are invisible to the gateway path
   (`mcpkg_oauth_access_token` joins the gateway), so a catalogue token cannot
   open a workspace gateway.
+
+## Status (N3)
+
+Catalogue codes and tokens now belong to the account that approved them
+(migration 025):
+
+- `account_id` references `accounts` `ON DELETE CASCADE`, so deleting an
+  account deletes its catalogue tokens. A `CHECK` requires it on every
+  catalogue code and token, and a refresh without it is refused.
+- The account page lists the account's live catalogue connections, by client
+  name, each with a Disconnect button. That revokes every token in the
+  refresh chain: the access token gets 401 at once, and the refresh token is
+  refused.
+- Catalogue codes and tokens issued before migration 025 named no account,
+  so it deleted them; their clients sign in again.
+
+Gate: `TestM2_CatalogueTokensBelongToAnAccount`.

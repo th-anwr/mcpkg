@@ -14,6 +14,28 @@
       <div><dt>Email</dt><dd>{{if .Email}}{{.Email}}{{else}}<span class="muted">Not shared, or not verified</span>{{end}}</dd></div>
     </dl>
     {{end}}
+    {{with .Error}}<div class="alert bad" role="alert"><p>{{.}}</p></div>{{end}}
+    <section class="account-section" aria-labelledby="catalogue-title">
+      <h2 id="catalogue-title">Catalogue connections</h2>
+      {{if .Catalogue}}
+      <ul class="account-connections">
+        {{range .Catalogue}}
+        <li>
+          <div>
+            <div class="cell-main">{{if .Client}}{{.Client}}{{else}}Unnamed client{{end}}</div>
+            <div class="cell-sub">Connected {{.Since.Format "2 Jan 2006"}}</div>
+          </div>
+          <form method="post" action="/account/catalogue/revoke">
+            <input type="hidden" name="family" value="{{.Family}}">
+            <button type="submit" class="btn secondary sm">Disconnect</button>
+          </form>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <p class="muted">No AI client is connected to the mcpkg catalogue.</p>
+      {{end}}
+    </section>
     <div class="auth-providers">
       <a class="btn lg block" href="/console">Open your dashboard</a>
       <form method="post" action="/signout"><button type="submit" class="btn secondary lg block">Sign out</button></form>

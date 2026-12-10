@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/mcpkg/mcpkg/internal/authn"
 	"github.com/mcpkg/mcpkg/internal/mcpauth"
@@ -62,7 +63,45 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 	}
 	d := s.base("Your account", "")
 	d.Nav, d.Account = "account", &a
+	if s.Store != nil {
+		conns, err := mcpauth.CatalogueConnections(r.Context(), s.Store.DB, a.ID)
+		if err != nil {
+			s.Log.Error("list catalogue connections", "err", err)
+			d.Error = "Your catalogue connections couldn't be loaded. Please try again."
+		}
+		d.Catalogue = conns
+	}
 	s.render(w, "account", d)
+}
+
+// accountCatalogueRevoke revokes one of the signed-in account's catalogue
+// connections (N3), then shows the account page again. A connection that
+// isn't the account's own is left alone.
+func (s *Server) accountCatalogueRevoke(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil || s.Store == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !sameOrigin(r) {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	a, ok := s.Auth.Current(r)
+	if !ok {
+		http.Redirect(w, r, "/signin?next=/account", http.StatusSeeOther)
+		return
+	}
+	family, err := strconv.ParseInt(r.PostFormValue("family"), 10, 64)
+	if err != nil {
+		http.Error(w, "unknown connection", http.StatusBadRequest)
+		return
+	}
+	if _, err := mcpauth.RevokeCatalogue(r.Context(), s.Store.DB, a.ID, family); err != nil {
+		s.Log.Error("revoke catalogue connection", "err", err)
+		http.Error(w, "Something went wrong. Please try again.", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/account", http.StatusSeeOther)
 }
 
 func (s *Server) signout(w http.ResponseWriter, r *http.Request) {

@@ -577,9 +577,10 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.isCatalogue {
-		// No workspace or principal behind the catalogue (ADR-0013).
-		if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, expires_at)
-			VALUES ($1, $2, $3, $4, 'catalogue', $5)`, hashOf(code), a.clientID, a.redirectURI, a.challenge, s.Now().Add(codeTTL)); err != nil {
+		// No workspace or principal behind the catalogue (ADR-0013); the code
+		// and its tokens belong to the approving account (N3).
+		if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, account_id, expires_at)
+			VALUES ($1, $2, $3, $4, 'catalogue', $5, $6)`, hashOf(code), a.clientID, a.redirectURI, a.challenge, a.account.ID, s.Now().Add(codeTTL)); err != nil {
 			s.logErr("store code", err)
 			s.Render(w, r, Consent{Error: "Something went wrong. Please try again."})
 			return
@@ -629,11 +630,11 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	// carry workspace/gateway/principal, catalogue and owner codes carry
 	// resource + owner_gateway_id only.
 	var clientID, redirect, challenge, resource string
-	var ws, gw, principal, ownerID sql.NullInt64
+	var ws, gw, principal, ownerID, account sql.NullInt64
 	var expires time.Time
 	err = tx.QueryRowContext(ctx, `DELETE FROM oauth_codes WHERE code_hash = $1
-		RETURNING client_id, redirect_uri, code_challenge, resource, workspace_id, gateway_id, principal_id, owner_gateway_id, expires_at`,
-		hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &resource, &ws, &gw, &principal, &ownerID, &expires)
+		RETURNING client_id, redirect_uri, code_challenge, resource, workspace_id, gateway_id, principal_id, owner_gateway_id, account_id, expires_at`,
+		hashOf(f.Get("code"))).Scan(&clientID, &redirect, &challenge, &resource, &ws, &gw, &principal, &ownerID, &account, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		tokenErr(w, "invalid_grant", "unknown, expired or already used code")
 		return
@@ -651,7 +652,7 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var issueResource string
-	var issueOwner any
+	var issueOwner, issueAccount any
 	switch resource {
 	case "":
 		var pub string
@@ -679,7 +680,12 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 			tokenErr(w, "invalid_target", "resource doesn't match the catalogue connector")
 			return
 		}
+		if !account.Valid {
+			tokenErr(w, "invalid_grant", "the code belongs to no account")
+			return
+		}
 		issueResource = CatalogueResourceID
+		issueAccount = account
 	case "owner":
 		// P2: the presented resource must name this exact owner gateway.
 		var opub string
@@ -697,7 +703,7 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		tokenErr(w, "invalid_grant", "unknown code kind")
 		return
 	}
-	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal, issueResource, issueOwner)
+	out, err := s.issue(ctx, tx, 0, clientID, ws, gw, principal, issueResource, issueOwner, issueAccount)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -721,14 +727,14 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var id, family int64
-	var ws, gw, principal, ownerID sql.NullInt64
+	var ws, gw, principal, ownerID, account sql.NullInt64
 	var clientID, resource string
 	var expires time.Time
 	var rotated, revoked bool
-	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(family_id, id), client_id, workspace_id, gateway_id, principal_id, resource, owner_gateway_id, refresh_expires_at,
+	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(family_id, id), client_id, workspace_id, gateway_id, principal_id, resource, owner_gateway_id, account_id, refresh_expires_at,
 			rotated_at IS NOT NULL, revoked_at IS NOT NULL
 		FROM oauth_tokens WHERE refresh_hash = $1 FOR UPDATE`, hashOf(f.Get("refresh_token"))).
-		Scan(&id, &family, &clientID, &ws, &gw, &principal, &resource, &ownerID, &expires, &rotated, &revoked)
+		Scan(&id, &family, &clientID, &ws, &gw, &principal, &resource, &ownerID, &account, &expires, &rotated, &revoked)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		tokenErr(w, "invalid_grant", "unknown refresh token")
@@ -747,12 +753,17 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	case clientID != f.Get("client_id") || !s.Now().Before(expires):
 		tokenErr(w, "invalid_grant", "the refresh token doesn't match this client or has expired")
 		return
+	case resource == CatalogueResourceID && !account.Valid:
+		// N3: a catalogue token must belong to an account; the foreign key
+		// deletes it with the account.
+		tokenErr(w, "invalid_grant", "the refresh token belongs to no account")
+		return
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE oauth_tokens SET rotated_at = now() WHERE id = $1`, id); err != nil {
 		s.fail(w, err)
 		return
 	}
-	out, err := s.issue(ctx, tx, family, clientID, ws, gw, principal, resource, ownerID)
+	out, err := s.issue(ctx, tx, family, clientID, ws, gw, principal, resource, ownerID, account)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -764,16 +775,16 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) issue(ctx context.Context, tx *sql.Tx, family int64, clientID string, ws, gw, principal any, resource string, ownerGatewayID any) (map[string]any, error) {
+func (s *Server) issue(ctx context.Context, tx *sql.Tx, family int64, clientID string, ws, gw, principal any, resource string, ownerGatewayID, account any) (map[string]any, error) {
 	access, refresh := AccessPrefix+randomToken(), refreshPrefix+randomToken()
 	now := s.Now()
 	var fam any
 	if family != 0 {
 		fam = family
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_tokens (family_id, client_id, workspace_id, gateway_id, principal_id, resource, owner_gateway_id, access_hash, refresh_hash,
-			access_expires_at, refresh_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		fam, clientID, ws, gw, principal, resource, ownerGatewayID, hashOf(access), hashOf(refresh), now.Add(accessTTL), now.Add(refreshTTL)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_tokens (family_id, client_id, workspace_id, gateway_id, principal_id, resource, owner_gateway_id, account_id, access_hash, refresh_hash,
+			access_expires_at, refresh_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		fam, clientID, ws, gw, principal, resource, ownerGatewayID, account, hashOf(access), hashOf(refresh), now.Add(accessTTL), now.Add(refreshTTL)); err != nil {
 		return nil, err
 	}
 	return map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(accessTTL.Seconds()),
@@ -828,6 +839,58 @@ func VerifyCatalogueToken(ctx context.Context, db *sql.DB, token string, now tim
 		return ErrInvalidToken
 	}
 	return err
+}
+
+// CatalogueConnection is one live catalogue connector authorization of an
+// account (N3): a refresh chain that is neither revoked nor expired.
+type CatalogueConnection struct {
+	// Family identifies the refresh chain: its first token's id.
+	Family int64
+
+	// Client is the name the client registered with.
+	Client string
+
+	// Since is when the account approved it.
+	Since time.Time
+}
+
+// CatalogueConnections lists an account's live catalogue connections,
+// newest first.
+func CatalogueConnections(ctx context.Context, db *sql.DB, accountID int64) ([]CatalogueConnection, error) {
+	rows, err := db.QueryContext(ctx, `SELECT COALESCE(t.family_id, t.id), c.client_name, f.created_at
+		FROM oauth_tokens t
+		JOIN oauth_clients c ON c.client_id = t.client_id
+		JOIN oauth_tokens f ON f.id = COALESCE(t.family_id, t.id)
+		WHERE t.account_id = $1 AND t.resource = 'catalogue'
+		  AND t.rotated_at IS NULL AND t.revoked_at IS NULL AND t.refresh_expires_at > now()
+		ORDER BY f.created_at DESC`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CatalogueConnection
+	for rows.Next() {
+		var c CatalogueConnection
+		if err := rows.Scan(&c.Family, &c.Client, &c.Since); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// RevokeCatalogue revokes one of an account's catalogue connections: every
+// token in the chain, so its access token stops at once and its refresh
+// token is refused. It reports whether the account had that connection;
+// another account's chain is left alone.
+func RevokeCatalogue(ctx context.Context, db *sql.DB, accountID, family int64) (bool, error) {
+	res, err := db.ExecContext(ctx, `UPDATE oauth_tokens SET revoked_at = now()
+		WHERE account_id = $1 AND resource = 'catalogue' AND COALESCE(family_id, id) = $2 AND revoked_at IS NULL`, accountID, family)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // VerifyOwnerAccessToken checks an access token for one owner gateway
