@@ -126,6 +126,12 @@ if [ "$ROLE" = "core" ]; then
   $COMPOSE up migrate
   APP_PW="$(envget APP_DATABASE_PASSWORD)"
   if [ -n "$APP_PW" ]; then
+    # It goes inside an SQL string and DATABASE_URL. Refuse characters that
+    # would break either, and so make psql echo part of it in an error.
+    if ! [[ "$APP_PW" =~ ^[A-Za-z0-9._~-]+$ ]]; then
+      echo "!! APP_DATABASE_PASSWORD may only use A-Z, a-z, 0-9 and . _ ~ - (make-env.sh generates hex)" >&2
+      exit 1
+    fi
     FRESH="$($COMPOSE exec -T db psql -U mcpkg -tAc "SELECT rolpassword IS NULL FROM pg_authid WHERE rolname = 'mcpkg_app'" 2>/dev/null || echo f)"
     if [ "$FRESH" = "t" ]; then
       $COMPOSE exec -T db psql -U mcpkg -v ON_ERROR_STOP=1 >/dev/null <<SQL

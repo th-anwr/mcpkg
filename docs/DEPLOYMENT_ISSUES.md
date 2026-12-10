@@ -346,7 +346,7 @@ The runner image has Python 3.11.2 (`uv 0.5.11`, Node `v22.23.4`). Packages that
 
 ```
 × No solution found when resolving dependencies:
-â•°â”€â–¶ Because the current Python version (3.11.2) does not satisfy Python>=3.12 and basic-memory==1.0.0
+╰─▶ Because the current Python version (3.11.2) does not satisfy Python>=3.12 and basic-memory==1.0.0
     depends on Python>=3.12, we can conclude that basic-memory==1.0.0 cannot be used.
 ```
 
@@ -361,7 +361,7 @@ The runner image has Python 3.11.2 (`uv 0.5.11`, Node `v22.23.4`). Packages that
 **Caught in CI before release.** The first version never retried: uv wraps its message across lines, so the text did not match.
 
 ```
-â•°â”€â–¶ Because the current Python version (3.11.2) does not satisfy
+╰─▶ Because the current Python version (3.11.2) does not satisfy
     Python>=3.12 and django==6.0 depends on Python>=3.12, we can conclude
 ```
 
@@ -922,7 +922,7 @@ The first full pass ended around 12:00Z on 2026-12-02. Of the 25,861 tools that 
 
 Separately, 1,432 security scans died on 2026-11-11 with "no space left on device" (N28) and were never retried, and 355 smoke results predate the 2026-11-24 fixes.
 
-**Fix (branch `fix/checker-retries`).** When a Python server fails with one of the mcp 2.x errors, the smoke test installs it again with `mcp<2`. If it then starts, the result records the pin and the install commands use `uvx --with 'mcp<2' ”¦`, with a warning saying why. Remote checks to one site (the last two labels of the host) are spaced 5 s apart on each worker. A 429 pauses that site for 2 minutes and puts the check back in the queue without using an attempt, up to 3 times; after that the tool is marked "skipped" ("the host kept rate-limiting our checks"), not "broken". Once the fix is released, the affected jobs are queued again.
+**Fix (branch `fix/checker-retries`).** When a Python server fails with one of the mcp 2.x errors, the smoke test installs it again with `mcp<2`. If it then starts, the result records the pin and the install commands use `uvx --with 'mcp<2' …`, with a warning saying why. Remote checks to one site (the last two labels of the host) are spaced 5 s apart on each worker. A 429 pauses that site for 2 minutes and puts the check back in the queue without using an attempt, up to 3 times; after that the tool is marked "skipped" ("the host kept rate-limiting our checks"), not "broken". Once the fix is released, the affected jobs are queued again.
 
 ### N42: one server's smoke check held every smoke slot of both workers for six hours (2026-12-03)
 
@@ -1014,13 +1014,20 @@ live in `.env.owner` on the core only, and app services and workers get only
 
 1. **Deploy with the current `.env`.** Nothing changes yet; migration 013
    creates the role without a password.
-2. **Set the `mcpkg_app` password** on the core box, without putting it on
-   the command line or in shell history:
+2. **Set the `mcpkg_app` password and let it log in** on the core box,
+   without putting the password on the command line or in shell history.
+   Migration 013 creates the role `NOLOGIN`, and `\password` alone doesn't
+   change that. Run these in an interactive SSH session (`ssh -t`), without
+   `-T`, so psql reads the password from the terminal and doesn't echo it:
    ```
-   sudo docker compose -f /opt/mcpkg/deploy/docker-compose.yml exec -T db \
+   sudo docker compose -f /opt/mcpkg/deploy/docker-compose.yml exec db \
      psql -U mcpkg -c "\password mcpkg_app"
+   sudo docker compose -f /opt/mcpkg/deploy/docker-compose.yml exec db \
+     psql -U mcpkg -c "ALTER ROLE mcpkg_app LOGIN"
    ```
-   and paste the generated password when prompted.
+   Generate the password with `openssl rand -hex 32`, and paste it when
+   prompted. It goes into `DATABASE_URL` too, and bootstrap accepts only
+   letters, digits and `. _ ~ -`.
 3. **Move the owner URL into `.env.owner`.** Fresh setups get both files
    from `scripts/make-env.sh` (H1b); on an existing box:
    ```
@@ -1028,11 +1035,15 @@ live in `.env.owner` on the core only, and app services and workers get only
    chmod 600 /opt/mcpkg/.env.owner
    # fill POSTGRES_PASSWORD and MIGRATOR_DATABASE_URL
    ```
-   On a fresh core, `bootstrap.sh` runs the migrations first, sets the
-   `mcpkg_app` password from `.env`'s `APP_DATABASE_PASSWORD` over psql's
-   stdin (never a command line or a log), then starts the app.
+   On a fresh core, `bootstrap.sh` runs the migrations first, gives
+   `mcpkg_app` LOGIN and the password from `.env`'s `APP_DATABASE_PASSWORD`
+   over psql's stdin (never a command line or a log), then starts the app.
 4. **Switch `.env`'s `DATABASE_URL` to `mcpkg_app`** and delete
-   `POSTGRES_PASSWORD` and `MIGRATOR_DATABASE_URL` from `.env`.
+   `POSTGRES_PASSWORD` and `MIGRATOR_DATABASE_URL` from `.env`. Edit your
+   local `.env`, the one `push.sh` copies to every box: each push overwrites
+   `/opt/mcpkg/.env`. Also add `APP_DATABASE_PASSWORD` with the step-2
+   password. Bootstrap leaves a role that already has a password alone, and
+   stops warning that the variable is unset.
 5. **Restart web and the scheduler** on the core (`push.sh core`, or
    `docker compose … up -d`).
 6. **Update each worker** (`push.sh worker <ip>`); workers load `.env` only.
