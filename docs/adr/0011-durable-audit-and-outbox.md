@@ -34,12 +34,20 @@ outbox rows committed in the same transaction as the change they describe.
    transaction** as the change; if that write fails, the operation fails
    (dispatch intent persists before any provider effect). Exporters may lag;
    events may not be discarded.
-4. **Access.** The runtime role can INSERT audit rows but there is no
-   UPDATE/DELETE grant on `audit_events` for it (append via a
-   `mcpkg_audit_append(...)` SECURITY DEFINER helper when the migration
-   lands, or equivalent grant split). Readers are filtered by the existing
-   tenant/account scoping: a member sees events for their workspaces; an
-   auditor sees authorized metadata; staff gets a separate view later.
+4. **Access** (migrations 014 and 021, H3):
+   - **Writes.** The runtime roles append audit rows only through the
+     `mcpkg_audit_append(...)` SECURITY DEFINER helper. Neither `mcpkg_app`
+     nor `mcpkg_tenant` has INSERT, UPDATE or DELETE on `audit_events`.
+   - **Reads.** `audit_events` is row-secured. A workspace scope
+     (`mcpkg_tenant` with `mcpkg.workspace_id` set) reads only that
+     workspace's rows. Platform events (`workspace_id` NULL) and reads with
+     no scope return nothing. An auditor sees authorized metadata, and staff
+     gets a separate view later.
+   - **Outbox.** The outbox has no `workspace_id`, so neither runtime role
+     can read it. The writers keep INSERT. Only `mcpkg_outbox_relay` reads
+     it and updates the delivery columns. The relay isn't built yet (M4). It
+     will log in as its own role, granted `mcpkg_outbox_relay`, never as
+     `mcpkg_app`.
 5. **Actor attribution.** Every event records the actual actor (human
    account, service principal or system job) and, for service calls, the
    creator separately. The gateway owner is never substituted for the caller.
