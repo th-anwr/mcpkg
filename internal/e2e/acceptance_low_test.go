@@ -35,9 +35,10 @@ func TestM2_ForeignTokensGet401AtAGateway(t *testing.T) {
 }
 
 // TestM2_OAuthRowsMatchTheirResource (N7): the database refuses an OAuth code
-// or token whose columns don't fit its resource. A gateway row ('') names a
-// workspace, gateway and principal; a catalogue row names an account and no
-// workspace; an owner row names an owner gateway; no other resource exists.
+// or token whose columns don't fit its resource. A gateway row (empty
+// resource) names a workspace, gateway and principal; a catalogue row names
+// an account and no workspace; an owner row names an owner gateway; no other
+// resource exists.
 func TestM2_OAuthRowsMatchTheirResource(t *testing.T) {
 	conn := testDB(t)
 	ctx := context.Background()
