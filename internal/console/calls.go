@@ -130,6 +130,10 @@ func (a *API) deleteCredential(w http.ResponseWriter, r *http.Request, acct auth
 	}
 	ctx := r.Context()
 	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
+		var parent int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM connections WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, m.WorkspaceID, cid).Scan(&parent); err != nil {
+			return err
+		}
 		if err := a.mayManageConnection(ctx, tx, m, cid); err != nil {
 			return err
 		}
@@ -248,17 +252,19 @@ func (a *API) putMemberCredential(w http.ResponseWriter, r *http.Request, acct a
 	}
 	ctx := r.Context()
 	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
-		var mode string
-		if err := tx.QueryRowContext(ctx, `SELECT credential_mode FROM connections WHERE workspace_id = $1 AND id = $2`,
-			m.WorkspaceID, cid).Scan(&mode); err != nil {
+		var mode, custodyMode string
+		if err := tx.QueryRowContext(ctx, `SELECT credential_mode,custody_mode FROM connections WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
+			m.WorkspaceID, cid).Scan(&mode, &custodyMode); err != nil {
 			return err
+		}
+		if custodyMode != "managed" {
+			return apiError{http.StatusConflict, "owner-unlocked credential release is not enabled"}
 		}
 		if mode != "per_member" {
 			return apiError{http.StatusConflict, "switch this connection to per_member first"}
 		}
 		var version int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) + 1 FROM member_credentials
-			WHERE workspace_id = $1 AND connection_id = $2 AND principal_id = $3`, m.WorkspaceID, cid, m.PrincipalID).Scan(&version); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT nextval('credential_version_seq')`).Scan(&version); err != nil {
 			return err
 		}
 		env, err := custody.SealV2(ctx, a.Broker.Keys, []byte(in.Value), custody.BindingV2{
@@ -301,6 +307,10 @@ func (a *API) deleteMemberCredential(w http.ResponseWriter, r *http.Request, acc
 	}
 	ctx := r.Context()
 	err := InWorkspace(ctx, a.DB, m.WorkspaceID, func(tx *sql.Tx) error {
+		var parent int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM connections WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, m.WorkspaceID, cid).Scan(&parent); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM member_credentials
 			WHERE workspace_id = $1 AND connection_id = $2 AND principal_id = $3`, m.WorkspaceID, cid, m.PrincipalID); err != nil {
 			return err

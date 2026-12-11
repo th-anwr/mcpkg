@@ -747,7 +747,10 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, err)
 			return
 		}
-		_ = tx.Commit()
+		if err := tx.Commit(); err != nil {
+			s.fail(w, err)
+			return
+		}
 		tokenErr(w, "invalid_grant", "this refresh token was already used; its access has been revoked")
 		return
 	case clientID != f.Get("client_id") || !s.Now().Before(expires):

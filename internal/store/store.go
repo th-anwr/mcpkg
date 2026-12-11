@@ -281,10 +281,17 @@ type StageRecord struct {
 func (s *Store) SaveStage(ctx context.Context, r StageRecord) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		s.warn("save_stage.begin", err)
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.SaveStageTx(ctx, tx, r); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SaveStageTx does not commit; the caller owns the transaction.
+func (s *Store) SaveStageTx(ctx context.Context, tx *sql.Tx, r StageRecord) error {
 	if err := s.UpdateFields(ctx, tx, r.ToolID, r.Fields); err != nil {
 		return err
 	}
@@ -299,10 +306,6 @@ func (s *Store) SaveStage(ctx context.Context, r StageRecord) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO check_runs (tool_id, stage, decision, notes, result, duration_ms, worker)
 		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7)`, r.ToolID, r.Stage, r.Decision, pq.Array(cleanTexts(r.Notes)), res, r.DurationMs, r.Worker); err != nil {
 		s.warn("save_stage.check_runs", err)
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		s.warn("save_stage.commit", err)
 		return err
 	}
 	return nil
@@ -513,9 +516,10 @@ func (s *Store) Search(ctx context.Context, p SearchParams) ([]*model.Tool, int,
 	q := strings.TrimSpace(p.Query)
 	if q != "" {
 		tsq := arg(q)
-		like := arg(q)
-		where = append(where, fmt.Sprintf("(search @@ websearch_to_tsquery('english', %s) OR name %% %s OR name ILIKE '%%' || %s || '%%')", tsq, like, like))
-		rank = fmt.Sprintf("(ts_rank_cd(search, websearch_to_tsquery('english', %s)) * 4 + similarity(name, %s))", tsq, like)
+		similarityQuery := arg(q)
+		literalQuery := arg(strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q))
+		where = append(where, fmt.Sprintf(`(search @@ websearch_to_tsquery('english', %s) OR name %% %s OR name ILIKE '%%' || %s || '%%' ESCAPE '\')`, tsq, similarityQuery, literalQuery))
+		rank = fmt.Sprintf("(ts_rank_cd(search, websearch_to_tsquery('english', %s)) * 4 + similarity(name, %s))", tsq, similarityQuery)
 	}
 	if p.Category != "" {
 		where = append(where, fmt.Sprintf("%s = ANY(categories)", arg(p.Category)))

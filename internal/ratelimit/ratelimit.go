@@ -110,6 +110,11 @@ func Key(r *http.Request) string {
 // entry is the address Caddy saw; earlier entries are client-supplied and
 // ignored.
 func ClientIP(r *http.Request) string {
+	// TrustedProxy, when the server wraps its router with it, has already
+	// resolved the address from the configured proxy chain.
+	if ip, ok := r.Context().Value(verifiedIPKey{}).(string); ok {
+		return ip
+	}
 	ip := r.Header.Get("X-Forwarded-For")
 	if i := strings.LastIndex(ip, ","); i >= 0 {
 		ip = ip[i+1:]

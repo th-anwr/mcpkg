@@ -174,7 +174,7 @@ func (r *Runner) process(ctx context.Context, st Stage, sc StageConfig, jobs []q
 	}
 	for _, j := range jobs { // tool deleted/merged since enqueue
 		if !found[j.ToolID] {
-			_ = r.Queue.Complete(context.Background(), j.ID)
+			_ = r.Queue.Complete(context.Background(), j)
 		}
 	}
 	if len(tools) == 0 {
@@ -189,7 +189,7 @@ func (r *Runner) process(ctx context.Context, st Stage, sc StageConfig, jobs []q
 	for i, t := range tools {
 		j := byTool[t.ID]
 		res := results[i]
-		if err := r.Finish(context.Background(), st.Name(), t, res, int(elapsed.Milliseconds())/len(tools), worker); err != nil {
+		if err := r.FinishJob(ctx, j, st.Name(), t, res, int(elapsed.Milliseconds())/len(tools), worker); err != nil {
 			if rl, ok := queue.AsRateLimited(err); ok {
 				r.Log.Warn("rate limited, deferring", "stage", st.Name(), "tool", t.Slug, "job", j.ID, "until", rl.Until.UTC().Format(time.RFC3339), "err", err)
 				_ = r.Queue.RetryAfter(context.Background(), j, time.Until(rl.Until)+time.Minute, err.Error())
@@ -200,7 +200,6 @@ func (r *Runner) process(ctx context.Context, st Stage, sc StageConfig, jobs []q
 			continue
 		}
 		r.Log.Info("stage done", "stage", st.Name(), "tool", t.Slug, "job", j.ID, "decision", string(res.Decision), "ms", elapsed.Milliseconds()/int64(len(tools)), "notes", strings.Join(res.Notes, "; "))
-		_ = r.Queue.Complete(context.Background(), j.ID)
 	}
 }
 

@@ -4,6 +4,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -56,7 +57,23 @@ func Open(ctx context.Context, url string) (*sql.DB, error) {
 const noTransaction = "-- mcpkg:no-transaction"
 
 // Migrate applies every migration file that has not been applied yet, in name order.
-func Migrate(ctx context.Context, conn *sql.DB) ([]string, error) {
+func Migrate(ctx context.Context, pool *sql.DB) ([]string, error) {
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(647238125091)`); err != nil {
+		return nil, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		// A failed unlock must not return a session holding a lock to the pool.
+		if _, err := conn.ExecContext(cleanup, `SELECT pg_advisory_unlock(647238125091)`); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
 		return nil, err

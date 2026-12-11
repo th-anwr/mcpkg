@@ -271,11 +271,10 @@ func (a *API) upstreamCallback(w http.ResponseWriter, r *http.Request) {
 		wsPublicID                             string
 	}
 	ctx := r.Context()
-	err := a.DB.QueryRowContext(ctx, `WITH f AS (DELETE FROM upstream_oauth_flows WHERE state_hash = $1 AND account_id = $2
-			RETURNING workspace_id, connection_id, principal_id, key_id, nonce, ciphertext, expires_at)
-		SELECT f.workspace_id, f.connection_id, f.principal_id, f.key_id, f.nonce, f.ciphertext, f.expires_at, w.public_id
-		FROM f JOIN workspaces w ON w.id = f.workspace_id`, hashToken(state), acct.ID).
-		Scan(&f.workspaceID, &f.connectionID, &f.principalID, &f.keyID, &f.nonce, &f.ciphertext, &f.expiresAt, &f.wsPublicID)
+	err := a.DB.QueryRowContext(ctx, `DELETE FROM upstream_oauth_flows
+		WHERE state_hash = $1 AND account_id = $2
+		RETURNING workspace_id, connection_id, principal_id, key_id, nonce, ciphertext, expires_at`, hashToken(state), acct.ID).
+		Scan(&f.workspaceID, &f.connectionID, &f.principalID, &f.keyID, &f.nonce, &f.ciphertext, &f.expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem := "expired"
 		var other bool
@@ -288,6 +287,17 @@ func (a *API) upstreamCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		a.upstreamFailed(w, r, "", err)
+		return
+	}
+	err = InWorkspace(ctx, a.DB, f.workspaceID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT w.public_id FROM workspaces w
+			JOIN principals p ON p.workspace_id = w.id
+			WHERE w.id = $1 AND p.id = $2 AND p.account_id = $3
+			AND p.status = 'active' AND p.kind = 'member'`,
+			f.workspaceID, f.principalID, acct.ID).Scan(&f.wsPublicID)
+	})
+	if err != nil {
+		a.back(w, r, "", "forbidden")
 		return
 	}
 	ws := f.wsPublicID
@@ -346,13 +356,29 @@ func (a *API) upstreamCallback(w http.ResponseWriter, r *http.Request) {
 		if mode == "per_member" {
 			return apiError{http.StatusConflict, "per-member OAuth sign-in isn't built yet: this connection stays shared"}
 		}
+		var parent int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM connections
+			WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, f.workspaceID, f.connectionID).Scan(&parent); err != nil {
+			return err
+		}
+		var envelope string
+		err = tx.QueryRowContext(ctx, `SELECT envelope_version FROM connection_credentials
+			WHERE workspace_id = $1 AND connection_id = $2`, f.workspaceID, f.connectionID).Scan(&envelope)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if envelope != "" && envelope != "v1" {
+			return apiError{http.StatusConflict, "OAuth replacement requires the v2 broker OAuth implementation"}
+		}
 		var version int64
 		err = tx.QueryRowContext(ctx, `SELECT version FROM connection_credentials WHERE workspace_id = $1 AND connection_id = $2 FOR UPDATE`,
 			f.workspaceID, f.connectionID).Scan(&version)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		version++
+		if err := tx.QueryRowContext(ctx, `SELECT nextval('credential_version_seq')`).Scan(&version); err != nil {
+			return err
+		}
 		sealed, err := upstream.Seal(a.Custody, upstream.Credential{Client: flow.Client, Tokens: tokens},
 			upstream.CredentialBinding(f.workspaceID, f.connectionID, version))
 		if err != nil {

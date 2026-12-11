@@ -90,6 +90,11 @@ type Config struct {
 	// (ADR-0011); the scheduler deletes older ones. At least
 	// audit.MinRetentionDays; zero means that minimum.
 	AuditRetentionDays int
+
+	// CatalogueSearch picks catalogue_search's matching (CATALOGUE_SEARCH):
+	// literal (default), a substring match over listed entries, or ranked,
+	// the website's search filters and ranking.
+	CatalogueSearch string
 }
 
 // Load reads the environment.
@@ -148,6 +153,7 @@ func Load() Config {
 		LogLevel:        env("LOG_LEVEL", "info"),
 
 		AuditRetentionDays: envInt("AUDIT_RETENTION_DAYS", audit.MinRetentionDays),
+		CatalogueSearch:    env("CATALOGUE_SEARCH", "literal"),
 	}
 	contact := "+" + c.SiteURL
 	if c.ContactEmail != "" {
@@ -173,6 +179,9 @@ const DefaultDatabaseURL = "postgres://postgres:postgres@127.0.0.1:5432/mcpkg?ss
 // Validate rejects configurations that only make sense in development but
 // look like production (an https SITE_URL).
 func (c Config) Validate() error {
+	if strings.HasPrefix(c.SiteURL, "https://") && c.Sandbox == "process" {
+		return errors.New("SANDBOX=process is forbidden on a public instance")
+	}
 	if strings.HasPrefix(c.SiteURL, "https://") && c.DatabaseURL == DefaultDatabaseURL {
 		return errors.New("SITE_URL is https but DATABASE_URL is the development default: set DATABASE_URL in .env")
 	}
@@ -181,6 +190,11 @@ func (c Config) Validate() error {
 	}
 	if strings.HasPrefix(c.SiteURL, "https://") && c.BrokerKeyMaster != "" {
 		return errors.New("BROKER_KEY_MASTER is a development-only software key service (ADR-0010); production must use the managed KMS adapter")
+	}
+	switch c.CatalogueSearch {
+	case "", "literal", "ranked":
+	default:
+		return fmt.Errorf("CATALOGUE_SEARCH is %q; use literal or ranked", c.CatalogueSearch)
 	}
 	// Zero is unset: the scheduler then keeps the minimum.
 	if c.AuditRetentionDays != 0 && c.AuditRetentionDays < audit.MinRetentionDays {

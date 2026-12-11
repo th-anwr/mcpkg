@@ -7,6 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.29
 	github.com/aws/aws-sdk-go-v2/service/kms v1.64.0
 	github.com/lib/pq v1.12.3
+	github.com/tetratelabs/wazero v1.10.1
 	github.com/yuin/goldmark v1.8.6
 )
 

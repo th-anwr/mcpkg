@@ -665,7 +665,7 @@ func (a *API) connectionTools(w http.ResponseWriter, r *http.Request, _ authn.Ac
 		writeErr(w, http.StatusServiceUnavailable, "listing tools isn't available on this server")
 		return
 	}
-	tools, err := a.ListTools(r.Context(), m.WorkspaceID, cid)
+	tools, err := a.ListTools(r.Context(), m.WorkspaceID, cid, m.PrincipalID)
 	switch {
 	case errors.Is(err, ErrNoConnection):
 		writeErr(w, http.StatusNotFound, "no such connection")

@@ -754,7 +754,7 @@ func (g *Gateway) callHandler(tools []exposed, members []memberConn) mcp.ToolHan
 // ToolInfos lists one connection's upstream tools for the console's share
 // dialog (ADR-0007), through the same cache as tools/list. The console
 // checks who may ask.
-func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID int64) ([]console.ToolInfo, error) {
+func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID, principalID int64) ([]console.ToolInfo, error) {
 	var conn connection
 	var status string
 	var hasCredential bool
@@ -764,7 +764,7 @@ func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID int64
 				COALESCE(cc.envelope_version, 'v1'), cc.wrapped_dek, COALESCE(cc.wrap_key_ref, ''), COALESCE(cc.wrap_version, 0),
 				COALESCE(cc.key_version, 0), COALESCE(cc.credential_revision, 1), COALESCE(cn.credential_mode, 'shared')
 			FROM connections cn LEFT JOIN connection_credentials cc ON cc.connection_id = cn.id
-			WHERE cn.workspace_id = $1 AND cn.id = $2`, workspaceID, connectionID).
+			WHERE cn.workspace_id = $1 AND cn.id = $2 AND (cn.scope = 'workspace' OR cn.owner_id = $3)`, workspaceID, connectionID, principalID).
 			Scan(&conn.id, &conn.name, &conn.endpoint, &status, &hasCredential, &conn.credVersion, &conn.kind, &conn.headerName, &conn.keyID, &conn.nonce, &conn.ciphertext,
 				&conn.envelopeVersion, &conn.wrappedDEK, &conn.wrapKeyRef, &conn.wrapVersion, &conn.keyVersion, &conn.revision, &conn.credentialMode)
 	})
@@ -776,7 +776,7 @@ func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID int64
 	case !hasCredential || status != "ready":
 		return nil, console.ErrNotReady
 	}
-	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID, listing: true}, conn)
+	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID, principalID: principalID, listing: true}, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -1006,7 +1006,11 @@ func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHan
 			return errorResult("mcpkg couldn't reach the upstream server, so the call was not sent."), nil
 		}
 		defer func() { _ = sess.Close() }()
-		g.mark(c, invID, "dispatched")
+		if err := g.mark(cctx, c, invID, "dispatched"); err != nil {
+			g.logErr("record dispatch", err)
+			g.finish(c, invID, "failed", "dispatch_record", len(args), 0, start)
+			return errorResult("The dispatch record could not be committed. The tool call was not sent."), nil
+		}
 		res, err := sess.CallTool(cctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 		if err != nil {
 			// It may or may not have run upstream: never retry automatically (M01).
@@ -1039,6 +1043,21 @@ func (g *Gateway) dial(ctx context.Context, c caller, conn connection) (*mcp.Cli
 }
 
 func (g *Gateway) dialOnce(ctx context.Context, c caller, conn connection, refresh bool) (*mcp.ClientSession, bool, error) {
+	var endpoint, credentialMode, custodyMode, status string
+	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT endpoint_url,credential_mode,custody_mode,status FROM connections
+			WHERE workspace_id=$1 AND id=$2`, c.workspaceID, conn.id).Scan(&endpoint, &credentialMode, &custodyMode, &status)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if status != "ready" || endpoint != conn.endpoint || credentialMode != conn.credentialMode {
+		return nil, false, errors.New("gateway: connection changed; request fresh tools")
+	}
+	if custodyMode != "managed" {
+		return nil, false, errors.New("gateway: owner unlock is not enabled")
+	}
+
 	u, err := url.Parse(conn.endpoint)
 	if err != nil {
 		return nil, false, err
@@ -1150,6 +1169,10 @@ func (g *Gateway) oauthToken(ctx context.Context, c caller, conn connection, for
 	}
 	token, ended := "", false
 	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		var parent int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM connections WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, c.workspaceID, conn.id).Scan(&parent); err != nil {
+			return err
+		}
 		cur := conn
 		if err := tx.QueryRowContext(ctx, `SELECT version, kind, key_id, nonce, ciphertext FROM connection_credentials
 			WHERE workspace_id = $1 AND connection_id = $2 FOR UPDATE`, c.workspaceID, conn.id).
@@ -1174,7 +1197,10 @@ func (g *Gateway) oauthToken(ctx context.Context, c caller, conn connection, for
 			t, err := cred.Client.Refresh(rctx, g.HTTP, cred.Tokens.RefreshToken, now)
 			if err == nil {
 				cred.Tokens = t
-				version := cur.credVersion + 1
+				var version int64
+				if err := tx.QueryRowContext(ctx, `SELECT nextval('credential_version_seq')`).Scan(&version); err != nil {
+					return err
+				}
 				sealed, err := upstream.Seal(g.Custody, cred, upstream.CredentialBinding(c.workspaceID, conn.id, version))
 				if err != nil {
 					return err
@@ -1225,27 +1251,62 @@ func (t credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 
 // mark and finish update the ledger with a fresh context, so the outcome is
 // recorded even when the client has gone away.
-func (g *Gateway) mark(c caller, invID int64, state string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE invocations SET state = $1 WHERE workspace_id = $2 AND id = $3`, state, c.workspaceID, invID)
-		return err
-	})
-	if err != nil {
-		g.logErr("mark call", err)
+func (g *Gateway) mark(ctx context.Context, c caller, invID int64, state string) error {
+	if state != "dispatched" {
+		return errors.New("gateway: invalid dispatch transition")
 	}
+	return console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE invocations SET state = 'dispatched'
+			WHERE workspace_id = $1 AND id = $2 AND state = 'admitted'`, c.workspaceID, invID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("gateway: invocation is not admitted")
+		}
+		id, err := audit.Append(ctx, tx, audit.Event{
+			ActorKind: "principal", ActorID: c.principalID,
+			WorkspaceID: c.workspaceID, GatewayID: c.gatewayID,
+			Action: "gateway.call.dispatch", Stage: "dispatched",
+			Payload: map[string]any{"invocation_id": invID},
+		})
+		if err != nil {
+			return err
+		}
+		return audit.Outbox(ctx, tx, id, "gateway.call.dispatched",
+			map[string]any{"invocation_id": invID}, "dispatch:"+strconv.FormatInt(invID, 10))
+	})
 }
 
 func (g *Gateway) finish(c caller, invID int64, state, class string, reqBytes, respBytes int, start time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	est := (reqBytes + respBytes) / 4 // payload size, not a model bill (R15)
+	est := (reqBytes + respBytes) / 4
 	err := console.InWorkspace(ctx, g.DB, c.workspaceID, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE invocations SET state = $1, error_class = $2, request_bytes = $3, response_bytes = $4,
-				est_tokens = $5, duration_ms = $6, finished_at = now() WHERE workspace_id = $7 AND id = $8`,
-			state, class, reqBytes, respBytes, est, int(g.Now().Sub(start)/time.Millisecond), c.workspaceID, invID)
-		return err
+		res, err := tx.ExecContext(ctx, `UPDATE invocations SET state = $1, error_class = $2, request_bytes = $3, response_bytes = $4,
+			est_tokens = $5, duration_ms = $6, finished_at = now() WHERE workspace_id = $7 AND id = $8
+			AND state IN ('admitted','dispatched')`, state, class, reqBytes, respBytes, est, int(g.Now().Sub(start)/time.Millisecond), c.workspaceID, invID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("gateway: terminal transition rejected")
+		}
+		id, err := audit.Append(ctx, tx, audit.Event{ActorKind: "principal", ActorID: c.principalID,
+			WorkspaceID: c.workspaceID, GatewayID: c.gatewayID, Action: "gateway.call.finish", Stage: state, Outcome: state, ErrorClass: class,
+			Payload: map[string]any{"invocation_id": invID, "request_bytes": reqBytes, "response_bytes": respBytes}})
+		if err != nil {
+			return err
+		}
+		return audit.Outbox(ctx, tx, id, "gateway.call.finished", map[string]any{}, "finish:"+strconv.FormatInt(invID, 10))
 	})
 	if err != nil {
 		g.logErr("finish call", err)

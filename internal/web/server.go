@@ -316,6 +316,7 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Gateway = gateway.New(st.DB, key, egress.Client(egress.Options{Timeout: 60 * time.Second}), log)
 			s.Gateway.SiteURL = cfg.SiteURL
 			s.Catalogue = catalogue.New(st.DB, cfg.SiteURL, log)
+			s.Catalogue.RankedSearch = cfg.CatalogueSearch == "ranked"
 			// ADR-0010/0015: envelope-v2 credentials unwrap through the
 			// broker's key service, and the console seals shared and member
 			// credentials through the same broker (H2). KMS_KEY_ID turns on

@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -41,7 +43,7 @@ type API struct {
 	Broker  *broker.Broker     // ADR-0010/0015: envelope-v2 sealing for member credentials
 	// ListTools lists a connection's upstream tools for the share dialog. The
 	// gateway provides it; nil turns the tool picker off.
-	ListTools func(ctx context.Context, workspaceID, connectionID int64) ([]ToolInfo, error)
+	ListTools func(ctx context.Context, workspaceID, connectionID, principalID int64) ([]ToolInfo, error)
 	// HTTP reaches remote MCP servers and their authorization servers for
 	// OAuth sign-in (ADR-0008). It must come from egress.Client; nil turns
 	// sign-in off.
@@ -73,7 +75,8 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if !sameOrigin(r) || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if !sameOrigin(r) || err != nil || media != "application/json" {
 			writeErr(w, http.StatusForbidden, "cross-site or non-JSON request refused")
 			return
 		}
@@ -171,6 +174,10 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body")
 		return false
 	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		writeErr(w, http.StatusBadRequest, "expected exactly one JSON value")
+		return false
+	}
 	return true
 }
 
@@ -188,11 +195,14 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 // transaction. The payload carries allowlisted metadata only — never tokens,
 // secrets, scripts, tool arguments or results.
 func auditAppend(ctx context.Context, q audit.Executor, acct authn.Account, m Member, action string, payload map[string]any) error {
-	_, err := audit.Append(ctx, q, audit.Event{
+	id, err := audit.Append(ctx, q, audit.Event{
 		ActorKind: "account", ActorID: acct.ID, AccountID: acct.ID,
 		WorkspaceID: m.WorkspaceID, Action: action, Payload: payload,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return audit.Outbox(ctx, q, id, "audit.control", map[string]any{}, "audit:"+id)
 }
 
 // sameOrigin is true when the Origin (or, failing that, the Referer) header

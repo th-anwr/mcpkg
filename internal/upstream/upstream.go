@@ -155,7 +155,11 @@ func challenge(ctx context.Context, hc *http.Client, endpoint string) (metadataU
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := hc.Do(req)
+	// OAuth requests may carry client secrets, codes or refresh tokens.
+	// A 307/308 redirect can resend that body to another origin.
+	noRedirect := *hc
+	noRedirect.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return "", "", fmt.Errorf("couldn't reach the server: %w", err)
 	}
@@ -329,7 +333,11 @@ func getJSON(ctx context.Context, hc *http.Client, u string, v any) (bool, error
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("MCP-Protocol-Version", protocolVersion)
-	resp, err := hc.Do(req)
+	// OAuth requests may carry client secrets, codes or refresh tokens.
+	// A 307/308 redirect can resend that body to another origin.
+	noRedirect := *hc
+	noRedirect.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return false, fmt.Errorf("couldn't fetch OAuth metadata: %w", err)
 	}
@@ -377,7 +385,11 @@ func Register(ctx context.Context, hc *http.Client, d Discovery, metadataURL, re
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := hc.Do(req)
+	// OAuth requests may carry client secrets, codes or refresh tokens.
+	// A 307/308 redirect can resend that body to another origin.
+	noRedirect := *hc
+	noRedirect.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return Client{}, fmt.Errorf("couldn't register with the authorization server: %w", err)
 	}
@@ -537,7 +549,11 @@ func (c Client) token(ctx context.Context, hc *http.Client, form url.Values, now
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := hc.Do(req)
+	// OAuth requests may carry client secrets, codes or refresh tokens.
+	// A 307/308 redirect can resend that body to another origin.
+	noRedirect := *hc
+	noRedirect.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return Tokens{}, fmt.Errorf("couldn't reach the token endpoint: %w", err)
 	}

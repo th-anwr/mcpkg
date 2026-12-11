@@ -135,6 +135,12 @@ func (k *SoftwareKeys) Unwrap(_ context.Context, wrapped []byte, ref string, con
 
 // SealV2 encrypts plaintext under a fresh per-subject DEK and wraps the DEK.
 func SealV2(ctx context.Context, keys KeyService, plaintext []byte, b BindingV2) (EnvelopeV2, error) {
+	if keys == nil {
+		return EnvelopeV2{}, errors.New("custody: no key service configured")
+	}
+	if b.WorkspaceID <= 0 || b.ConnectionID <= 0 || b.Version <= 0 || b.KeyVersion <= 0 || b.Revision <= 0 || b.Subject == "" {
+		return EnvelopeV2{}, errors.New("custody: incomplete credential binding")
+	}
 	dek := make([]byte, 32)
 	if _, err := rand.Read(dek); err != nil {
 		return EnvelopeV2{}, err
@@ -173,6 +179,9 @@ func OpenV2(ctx context.Context, keys KeyService, e EnvelopeV2, b BindingV2) ([]
 	dek, err := keys.Unwrap(ctx, e.WrappedDEK, e.WrapKeyRef, b.aad())
 	if err != nil {
 		return nil, err
+	}
+	if len(dek) != 32 {
+		return nil, errors.New("custody: DEK must be 32 bytes")
 	}
 	block, err := aes.NewCipher(dek)
 	if err != nil {

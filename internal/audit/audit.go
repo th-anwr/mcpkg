@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 )
 
 // Executor is *sql.Tx or *sql.DB: Append works inside an open transaction.
@@ -96,6 +97,9 @@ func eventJSON(e Event) (string, []byte, error) {
 		"request_id":       e.RequestID,
 		"trace_id":         e.TraceID,
 	})
+	if err == nil && len(b) > 64<<10 {
+		return "", nil, errors.New("audit: event exceeds metadata limit")
+	}
 	return e.EventID, b, err
 }
 
@@ -108,6 +112,9 @@ func Outbox(ctx context.Context, q Executor, eventID, topic string, payload map[
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
+	}
+	if len(b) > 16<<10 {
+		return errors.New("audit: outbox metadata exceeds limit")
 	}
 	var dedupe any
 	if dedupeKey != "" {

@@ -141,13 +141,34 @@ type Executor interface {
 // SealCredential stores one credential: envelope v2 when a KeyService is
 // configured, the legacy v1 format otherwise. It returns the new version.
 func (b *Broker) SealCredential(ctx context.Context, q Executor, workspaceID, connectionID int64, kind, headerName, value string, updatedBy int64) (int64, error) {
+	// q must be the caller's transaction, never an autocommit *sql.DB.
+	if _, ok := q.(*sql.Tx); !ok {
+		return 0, errors.New("broker: credential writes require a transaction")
+	}
+	var mode string
+	if err := q.QueryRowContext(ctx, `SELECT custody_mode FROM connections
+		WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, workspaceID, connectionID).Scan(&mode); err != nil {
+		return 0, err
+	}
+	if mode != "managed" {
+		return 0, errors.New("broker: owner-unlocked custody requires a verified lease path")
+	}
 	var version int64
-	err := q.QueryRowContext(ctx, `SELECT version FROM connection_credentials WHERE workspace_id = $1 AND connection_id = $2 FOR UPDATE`,
-		workspaceID, connectionID).Scan(&version)
+	var envelope string
+	err := q.QueryRowContext(ctx, `SELECT version, envelope_version FROM connection_credentials WHERE workspace_id = $1 AND connection_id = $2 FOR UPDATE`,
+		workspaceID, connectionID).Scan(&version, &envelope)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
-	version++
+	if envelope != "" && envelope != "v1" && envelope != "v2" {
+		return 0, errors.New("broker: unknown envelope version")
+	}
+	if envelope == "v2" && b.Keys == nil {
+		return 0, errors.New("broker: refusing credential downgrade")
+	}
+	if err := q.QueryRowContext(ctx, `SELECT nextval('credential_version_seq')`).Scan(&version); err != nil {
+		return 0, err
+	}
 	if b.Keys != nil {
 		env, err := custody.SealV2(ctx, b.Keys, []byte(value), custody.BindingV2{
 			WorkspaceID: workspaceID, ConnectionID: connectionID, Version: version,

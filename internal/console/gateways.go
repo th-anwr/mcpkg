@@ -348,6 +348,9 @@ func (a *API) createConnection(w http.ResponseWriter, r *http.Request, _ authn.A
 	case in.Scope == "workspace" && !isManager(m):
 		writeErr(w, http.StatusForbidden, "only owners and admins add workspace connections")
 		return
+	case in.CustodyMode == "owner_unlocked":
+		writeErr(w, http.StatusConflict, "owner_unlocked is unavailable until secure device release is enabled")
+		return
 	case in.CustodyMode != "managed" && in.CustodyMode != "owner_unlocked":
 		writeErr(w, http.StatusBadRequest, "custody_mode must be managed or owner_unlocked")
 		return

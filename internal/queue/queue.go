@@ -19,6 +19,8 @@ import (
 // Job is a claimed unit of work: run one pipeline stage for one tool.
 type Job struct {
 	ID          int64
+	LeaseEpoch  int64
+	LeaseOwner  string
 	Stage       string
 	ToolID      int64
 	Payload     json.RawMessage
@@ -89,14 +91,14 @@ func (q *Queue) EnqueueMany(ctx context.Context, stage string, toolIDs []int64, 
 func (q *Queue) Claim(ctx context.Context, stage string, n int, worker string, lease time.Duration) ([]Job, error) {
 	rows, err := q.DB.QueryContext(ctx, `
 		UPDATE jobs SET state='running', locked_by=$3, locked_until=now() + make_interval(secs => $4),
-		       attempts=attempts+1, updated_at=now()
+		       attempts=attempts+1, lease_epoch=lease_epoch+1, updated_at=now()
 		WHERE id IN (
 			SELECT id FROM jobs
 			WHERE stage=$1 AND state='queued' AND run_after <= now()
 			ORDER BY priority DESC, run_after, id
 			LIMIT $2
 			FOR UPDATE SKIP LOCKED)
-		RETURNING id, stage, tool_id, payload, attempts, max_attempts`,
+		RETURNING id, stage, tool_id, payload, attempts, max_attempts, lease_epoch, locked_by`,
 		stage, n, worker, lease.Seconds())
 	if err != nil {
 		return nil, err
@@ -105,7 +107,7 @@ func (q *Queue) Claim(ctx context.Context, stage string, n int, worker string, l
 	var jobs []Job
 	for rows.Next() {
 		var j Job
-		if err := rows.Scan(&j.ID, &j.Stage, &j.ToolID, &j.Payload, &j.Attempts, &j.MaxAttempts); err != nil {
+		if err := rows.Scan(&j.ID, &j.Stage, &j.ToolID, &j.Payload, &j.Attempts, &j.MaxAttempts, &j.LeaseEpoch, &j.LeaseOwner); err != nil {
 			return nil, err
 		}
 		jobs = append(jobs, j)
@@ -114,43 +116,48 @@ func (q *Queue) Claim(ctx context.Context, stage string, n int, worker string, l
 }
 
 // Complete marks a job done.
-func (q *Queue) Complete(ctx context.Context, id int64) error {
-	_, err := q.DB.ExecContext(ctx, `UPDATE jobs SET state='done', locked_by=NULL, locked_until=NULL, updated_at=now() WHERE id=$1`, id)
-	return err
+func (q *Queue) Complete(ctx context.Context, j Job) error {
+	return q.Commit(ctx, j, func(*sql.Tx) error { return nil })
 }
 
 // Fail records an error and either re-queues with exponential backoff or,
 // after max attempts, parks the job as 'dead' for inspection.
 func (q *Queue) Fail(ctx context.Context, j Job, cause error) error {
-	msg := "unknown error"
+	msg := "stage failed"
 	if cause != nil {
 		msg = cause.Error()
-		if len(msg) > 2000 {
-			msg = msg[:2000]
-		}
 	}
+	if len(msg) > 2000 {
+		msg = msg[:2000]
+	}
+	state := "queued"
 	if j.Attempts >= j.MaxAttempts {
+		state = "dead"
 		q.log().Warn("job dead", "stage", j.Stage, "tool_id", j.ToolID, "job", j.ID, "attempts", j.Attempts, "err", msg)
-		_, err := q.DB.ExecContext(ctx, `UPDATE jobs SET state='dead', last_error=$2, locked_by=NULL, locked_until=NULL, updated_at=now() WHERE id=$1`, j.ID, msg)
-		return err
+	} else {
+		q.log().Info("job retry", "stage", j.Stage, "tool_id", j.ToolID, "job", j.ID, "attempt", j.Attempts, "in", Backoff(j.Attempts).Round(time.Second).String())
 	}
-	delay := Backoff(j.Attempts)
-	q.log().Info("job retry", "stage", j.Stage, "tool_id", j.ToolID, "job", j.ID, "attempt", j.Attempts, "in", delay.Round(time.Second).String())
-	_, err := q.DB.ExecContext(ctx, `
-		UPDATE jobs SET state='queued', last_error=$2, locked_by=NULL, locked_until=NULL,
-		       run_after=now() + make_interval(secs => $3), updated_at=now()
-		WHERE id=$1`, j.ID, msg, delay.Seconds())
-	return err
+	res, err := q.DB.ExecContext(ctx, `UPDATE jobs SET state=$4,last_error=$5,
+		locked_by=NULL,locked_until=NULL,run_after=now()+make_interval(secs=>$6),updated_at=now()
+		WHERE id=$1 AND lease_epoch=$2 AND locked_by=$3 AND state='running' AND locked_until>clock_timestamp()`,
+		j.ID, j.LeaseEpoch, j.LeaseOwner, state, msg, Backoff(j.Attempts).Seconds())
+	return affectedLease(res, err)
 }
 
 // RetryAfter re-queues a job without counting the attempt (e.g. rate limited).
 func (q *Queue) RetryAfter(ctx context.Context, j Job, d time.Duration, reason string) error {
+	if d < 0 {
+		d = 0
+	}
+	if len(reason) > 2000 {
+		reason = reason[:2000]
+	}
 	q.log().Info("job deferred", "stage", j.Stage, "tool_id", j.ToolID, "job", j.ID, "in", d.Round(time.Second).String(), "reason", reason)
-	_, err := q.DB.ExecContext(ctx, `
-		UPDATE jobs SET state='queued', attempts=GREATEST(attempts-1,0), last_error=$2, locked_by=NULL, locked_until=NULL,
-		       run_after=now() + make_interval(secs => $3), updated_at=now()
-		WHERE id=$1`, j.ID, reason, d.Seconds())
-	return err
+	res, err := q.DB.ExecContext(ctx, `UPDATE jobs SET state='queued',attempts=GREATEST(attempts-1,0),
+		last_error=$4,locked_by=NULL,locked_until=NULL,run_after=now()+make_interval(secs=>$5),updated_at=now()
+		WHERE id=$1 AND lease_epoch=$2 AND locked_by=$3 AND state='running' AND locked_until>clock_timestamp()`,
+		j.ID, j.LeaseEpoch, j.LeaseOwner, reason, d.Seconds())
+	return affectedLease(res, err)
 }
 
 // ReapExpired returns jobs whose lease expired (worker died / spot interruption) to the queue.

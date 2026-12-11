@@ -41,12 +41,16 @@ type App struct {
 
 // Open connects to the database and loads pipeline.json.
 func Open(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	conn, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return nil, err
 	}
 	pipe, err := pipeline.Load(cfg.PipelineFile)
 	if err != nil {
+		conn.Close()
 		return nil, err
 	}
 	return New(cfg, log, conn, pipe), nil
