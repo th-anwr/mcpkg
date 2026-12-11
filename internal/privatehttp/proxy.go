@@ -28,6 +28,6 @@ func Proxy(endpoint, serverName string, cfg *tls.Config) (http.Handler, error) {
 		pr.Out.Header.Del("X-Forwarded-Host")
 		pr.Out.Header.Del("X-Forwarded-Proto")
 	}, Transport: &http.Transport{TLSClientConfig: t, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 55 * time.Second, MaxIdleConnsPerHost: 64},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { http.Error(w, "broker unavailable", 503) }}
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { http.Error(w, "broker unavailable", http.StatusServiceUnavailable) }}
 	return p, nil
 }
