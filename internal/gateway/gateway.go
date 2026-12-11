@@ -776,7 +776,7 @@ func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID, prin
 	case !hasCredential || status != "ready":
 		return nil, console.ErrNotReady
 	}
-	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID, principalID: principalID, listing: true}, conn)
+	tools, err := g.upstreamTools(ctx, caller{workspaceID: workspaceID, listing: true}, conn)
 	if err != nil {
 		return nil, err
 	}

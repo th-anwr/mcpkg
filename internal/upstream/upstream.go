@@ -49,6 +49,7 @@ var (
 // ServerMetadata is the part of an authorization server's metadata mcpkg
 // uses.
 type ServerMetadata struct {
+	RevocationEndpoint                string   `json:"revocation_endpoint"`
 	Issuer                            string   `json:"issuer"`
 	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
 	TokenEndpoint                     string   `json:"token_endpoint"`
@@ -80,6 +81,7 @@ func (d Discovery) Registration(metadataDocument bool) string {
 
 // Client is mcpkg's client at one authorization server, for one MCP server.
 type Client struct {
+	RevocationEndpoint    string `json:"revocation_endpoint,omitempty"`
 	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
@@ -431,7 +433,7 @@ func ManualClient(d Discovery, id, secret string) (Client, error) {
 }
 
 func (d Discovery) client() Client {
-	return Client{Issuer: d.Server.Issuer, AuthorizationEndpoint: d.Server.AuthorizationEndpoint, TokenEndpoint: d.Server.TokenEndpoint,
+	return Client{RevocationEndpoint: d.Server.RevocationEndpoint, Issuer: d.Server.Issuer, AuthorizationEndpoint: d.Server.AuthorizationEndpoint, TokenEndpoint: d.Server.TokenEndpoint,
 		Resource: d.Resource, Scope: d.Scope, IssParameter: d.Server.IssParameterSupported}
 }
 

@@ -69,8 +69,8 @@ func (r *Relay) Once(ctx context.Context) (bool, error) {
 	defer cancel()
 	stamp := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, r.SigningKey)
-	mac.Write([]byte(stamp + "."))
-	mac.Write(payload)
+	_, _ = mac.Write([]byte(stamp + "."))
+	_, _ = mac.Write(payload)
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, r.Endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return true, err

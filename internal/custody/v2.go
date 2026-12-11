@@ -142,6 +142,7 @@ func SealV2(ctx context.Context, keys KeyService, plaintext []byte, b BindingV2)
 		return EnvelopeV2{}, errors.New("custody: incomplete credential binding")
 	}
 	dek := make([]byte, 32)
+	defer clear(dek) // best effort: the DEK is not needed after sealing
 	if _, err := rand.Read(dek); err != nil {
 		return EnvelopeV2{}, err
 	}
@@ -180,6 +181,7 @@ func OpenV2(ctx context.Context, keys KeyService, e EnvelopeV2, b BindingV2) ([]
 	if err != nil {
 		return nil, err
 	}
+	defer clear(dek) // best effort: every key service returns a fresh slice
 	if len(dek) != 32 {
 		return nil, errors.New("custody: DEK must be 32 bytes")
 	}
