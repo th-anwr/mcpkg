@@ -346,6 +346,15 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.Gateway.Broker = bk
 			api.Broker = bk
 			api.ListTools = s.Gateway.ToolInfos
+			// Strict call dispatch is off unless GATEWAY_DISPATCH=strict.
+			if cfg.GatewayDispatch == "strict" {
+				dk, err := cfg.DigestKey()
+				if err != nil {
+					return nil, err
+				}
+				s.Gateway.Strict, s.Gateway.ArgumentKey = true, dk
+				api.StrictDispatch, api.RefreshSchema = true, s.Gateway.RefreshSchema
+			}
 			api.HTTP = s.Gateway.HTTP // upstream OAuth sign-in goes through the same egress guard (ADR-0008)
 			s.OAuth = mcpauth.New(st.DB, s.Auth, cfg.SiteURL, log, s.renderConsent)
 		}

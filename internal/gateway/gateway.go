@@ -60,6 +60,12 @@ type Gateway struct {
 	Now     func() time.Time
 	Version string
 	SiteURL string // for the OAuth resource_metadata hint on 401
+	// Strict turns on strict call dispatch (GATEWAY_DISPATCH=strict, see
+	// strict.go). Off, calls take the default path unchanged.
+	Strict bool
+	// ArgumentKey keys strict dispatch's argument and Idempotency-Key
+	// digests: exactly 32 bytes, separate from the custody keys.
+	ArgumentKey []byte
 
 	mu    sync.Mutex
 	tools map[toolsKey]toolsEntry
@@ -88,6 +94,11 @@ type caller struct {
 	// which is allowed a different credential rule than calls.
 	memberCredential bool
 	listing          bool
+	// Strict dispatch only: the caller's OAuth token row (a workspace or
+	// owner-gateway token), the owner gateway, and the client's
+	// Idempotency-Key and X-Mcpkg-Approval headers.
+	oauthTokenID, ownerGatewayID int64
+	idempotencyKey, approvalID   string
 }
 
 type callerKey struct{}
@@ -135,6 +146,10 @@ func New(db *sql.DB, key *custody.ServerKey, http *http.Client, log *slog.Logger
 
 type ownerCaller struct {
 	gatewayID int64
+	// Strict dispatch only: the owner token's row and the client's
+	// Idempotency-Key and X-Mcpkg-Approval headers.
+	tokenID                    int64
+	idempotencyKey, approvalID string
 }
 
 type ownerKey struct{}
@@ -183,7 +198,16 @@ func (g *Gateway) OwnerHandler() http.Handler {
 			http.Error(w, "this token belongs to a different owner gateway", http.StatusForbidden)
 			return
 		}
-		mcpHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ownerKey{}, ownerCaller{gatewayID: ownerID})))
+		oc := ownerCaller{gatewayID: ownerID}
+		if g.Strict {
+			// Strict dispatch re-checks this token at admission and dispatch.
+			if oc.tokenID, err = mcpauth.OwnerAccessTokenID(r.Context(), g.DB, token); err != nil {
+				deny()
+				return
+			}
+			oc.idempotencyKey, oc.approvalID = r.Header.Get("Idempotency-Key"), r.Header.Get("X-Mcpkg-Approval")
+		}
+		mcpHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ownerKey{}, oc)))
 	})
 }
 
@@ -276,6 +300,11 @@ func (g *Gateway) ownerServer(ctx context.Context, oc ownerCaller) *mcp.Server {
 			if err != nil {
 				continue
 			}
+			if g.Strict {
+				if ts, err = g.approvedTools(ctx, c, conn); err != nil {
+					continue
+				}
+			}
 			for _, t := range ts {
 				// P5: the exposed name carries the immutable workspace and
 				// connection binding, and still contains the upstream name.
@@ -360,6 +389,10 @@ func (g *Gateway) ownerToolHandler(oc ownerCaller, wsID, ownerAccountID int64, c
 		if c.principalID == 0 {
 			return errorResult("You no longer have access to this workspace's tools."), nil
 		}
+		if g.Strict {
+			c.oauthTokenID, c.ownerGatewayID = oc.tokenID, oc.gatewayID
+			c.idempotencyKey, c.approvalID = oc.idempotencyKey, oc.approvalID
+		}
 		return g.handlerFor(c, conn, toolName)(ctx, req)
 	}
 }
@@ -392,6 +425,9 @@ func (g *Gateway) Handler() http.Handler {
 			ratelimit.RetryAfter(w, wait, "too many requests for this workspace; slow down")
 			return
 		}
+		if g.Strict {
+			c.idempotencyKey, c.approvalID = r.Header.Get("Idempotency-Key"), r.Header.Get("X-Mcpkg-Approval")
+		}
 		mcpHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
 	})
 }
@@ -416,7 +452,7 @@ func (g *Gateway) authenticate(r *http.Request) (caller, int, string) {
 			g.logErr("oauth token lookup", err)
 			return caller{}, http.StatusInternalServerError, "something went wrong"
 		}
-		c = caller{workspaceID: oc.WorkspaceID, gatewayID: oc.GatewayID, principalID: oc.PrincipalID}
+		c = caller{workspaceID: oc.WorkspaceID, gatewayID: oc.GatewayID, principalID: oc.PrincipalID, oauthTokenID: oc.TokenID}
 		publicID, p = oc.GatewayPublicID, oc.Plan
 	case ok && strings.HasPrefix(token, console.TokenPrefix): // gateway token (ADR-0004)
 		sum := sha256.Sum256([]byte(token))
@@ -549,10 +585,17 @@ func (g *Gateway) allowedTools(ctx context.Context, c caller, conns []connection
 			g.logWarn("upstream tools/list failed", "connection", conn.id, "err", err)
 			continue
 		}
+		if g.Strict {
+			// Strict dispatch lists the approved tools only (strict_schema.go).
+			if tools, err = g.approvedTools(ctx, c, conn); err != nil {
+				g.logWarn("approved tools", "connection", conn.id, "err", err)
+				continue
+			}
+		}
 		for _, t := range tools {
 			req.Tool, req.Now = t.Name, g.Now()
-			if d := policy.Decide(req, grants); !d.Allowed || d.RequireApproval {
-				continue // approvals aren't supported yet, so such tools stay hidden
+			if d := policy.Decide(req, grants); !d.Allowed || (d.RequireApproval && !g.Strict) {
+				continue // the default dispatch has no approvals, so such tools stay hidden
 			}
 			name := exposedName(conn.id, t.Name)
 			if seen[name] || len(seen) >= maxTools {
@@ -863,6 +906,12 @@ func (g *Gateway) upstreamTools(ctx context.Context, c caller, conn connection) 
 		}
 		params = &mcp.ListToolsParams{Cursor: res.NextCursor}
 	}
+	if g.Strict {
+		// Strict dispatch records what this listing saw, for approval.
+		if err := g.observeSchema(ctx, c, conn, tools); err != nil {
+			return nil, err
+		}
+	}
 	g.mu.Lock()
 	if len(g.tools) >= maxToolCacheEntries {
 		// Evict expired entries first; if the cache is still oversized (many
@@ -884,6 +933,9 @@ func (g *Gateway) upstreamTools(ctx context.Context, c caller, conn connection) 
 
 // handlerFor brokers one tool: decide, record, dispatch, record.
 func (g *Gateway) handlerFor(c caller, conn connection, tool string) mcp.ToolHandler {
+	if g.Strict {
+		return g.strictHandler(c, conn, tool)
+	}
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := req.Params.Arguments
 		start := g.Now()

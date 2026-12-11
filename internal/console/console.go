@@ -48,7 +48,13 @@ type API struct {
 	// OAuth sign-in (ADR-0008). It must come from egress.Client; nil turns
 	// sign-in off.
 	HTTP *http.Client
-	mux  *http.ServeMux
+	// StrictDispatch turns on the schema review and call approval routes
+	// (GATEWAY_DISPATCH=strict, dispatch.go); off, they answer 404.
+	StrictDispatch bool
+	// RefreshSchema re-lists a shared connection's tools for review under
+	// strict dispatch. The gateway provides it.
+	RefreshSchema func(ctx context.Context, workspaceID, connectionID, principalID int64) error
+	mux           *http.ServeMux
 }
 
 // New returns nil when there is no database or sign-in is off.
@@ -67,6 +73,7 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API
 	a.callRoutes()
 	a.sharingRoutes()
 	a.upstreamRoutes()
+	a.dispatchRoutes()
 	return a
 }
 

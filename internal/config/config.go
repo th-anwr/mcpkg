@@ -2,6 +2,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -95,6 +96,16 @@ type Config struct {
 	// literal (default), a substring match over listed entries, or ranked,
 	// the website's search filters and ranking.
 	CatalogueSearch string
+
+	// GatewayDispatch picks how the gateway dispatches tool calls
+	// (GATEWAY_DISPATCH): legacy (default), or strict, which adds schema
+	// approval, argument checks, one-call approvals, Idempotency-Key and
+	// daily call budgets.
+	GatewayDispatch string
+	// GatewayDigestKey keys strict dispatch's argument and Idempotency-Key
+	// digests (GATEWAY_DIGEST_KEY): base64 of 32 random bytes, separate from
+	// CUSTODY_KEY. GATEWAY_DISPATCH=strict needs it.
+	GatewayDigestKey string
 }
 
 // Load reads the environment.
@@ -154,6 +165,8 @@ func Load() Config {
 
 		AuditRetentionDays: envInt("AUDIT_RETENTION_DAYS", audit.MinRetentionDays),
 		CatalogueSearch:    env("CATALOGUE_SEARCH", "literal"),
+		GatewayDispatch:    env("GATEWAY_DISPATCH", "legacy"),
+		GatewayDigestKey:   os.Getenv("GATEWAY_DIGEST_KEY"),
 	}
 	contact := "+" + c.SiteURL
 	if c.ContactEmail != "" {
@@ -161,6 +174,15 @@ func Load() Config {
 	}
 	c.UserAgent = env("USER_AGENT", c.SiteName+"-indexer/0.1 ("+contact+")")
 	return c
+}
+
+// DigestKey decodes GATEWAY_DIGEST_KEY: base64 of exactly 32 bytes.
+func (c Config) DigestKey() ([]byte, error) {
+	k, err := base64.StdEncoding.DecodeString(strings.TrimSpace(c.GatewayDigestKey))
+	if err != nil || len(k) != 32 {
+		return nil, errors.New("GATEWAY_DIGEST_KEY must be base64 of 32 random bytes (openssl rand -base64 32), separate from CUSTODY_KEY, when GATEWAY_DISPATCH=strict")
+	}
+	return k, nil
 }
 
 // MigratorURL returns the connection the migrate step must use: the owner
@@ -195,6 +217,15 @@ func (c Config) Validate() error {
 	case "", "literal", "ranked":
 	default:
 		return fmt.Errorf("CATALOGUE_SEARCH is %q; use literal or ranked", c.CatalogueSearch)
+	}
+	switch c.GatewayDispatch {
+	case "", "legacy":
+	case "strict":
+		if _, err := c.DigestKey(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("GATEWAY_DISPATCH is %q; use legacy or strict", c.GatewayDispatch)
 	}
 	// Zero is unset: the scheduler then keeps the minimum.
 	if c.AuditRetentionDays != 0 && c.AuditRetentionDays < audit.MinRetentionDays {
