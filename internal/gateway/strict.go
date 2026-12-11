@@ -506,7 +506,7 @@ func (g *Gateway) idempotency(c caller, s dispatchSnapshot, client, tool, argDig
 	if raw == "" {
 		return d, nil
 	}
-	if len(raw) < 8 || len(raw) > 128 || strings.IndexFunc(raw, func(r rune) bool { return r < 0x21 || r > 0x7e }) >= 0 {
+	if len(raw) < 8 || len(raw) > 128 || strings.ContainsFunc(raw, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
 		return d, strictRefusal("invalid_idempotency_key", "An Idempotency-Key must be 8 to 128 visible ASCII characters, so the call was not sent.")
 	}
 	d.gateway = "workspace-gateway:" + strconv.FormatInt(s.Gateway, 10)

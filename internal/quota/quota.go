@@ -43,9 +43,11 @@ func Reserve(ctx context.Context, tx *sql.Tx, ws, principal, invocation, units, 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	// Postgres types an UPDATE's WHERE clause before its SET list, so the
+	// casts below fix $4 and $5 as bigint; untyped, "$4<=$5" makes them text.
 	res, err := tx.ExecContext(ctx, `UPDATE usage_buckets SET reserved_units=reserved_units+$4,limit_units=$5
 		WHERE workspace_id=$1 AND principal_id=$2 AND period_start=$3
-		AND $4<=$5 AND used_units<=$5-$4 AND reserved_units<=$5-$4-used_units`, ws, principal, day, units, limit)
+		AND $4::bigint<=$5::bigint AND used_units<=$5-$4 AND reserved_units<=$5-$4-used_units`, ws, principal, day, units, limit)
 	if err != nil {
 		return err
 	}

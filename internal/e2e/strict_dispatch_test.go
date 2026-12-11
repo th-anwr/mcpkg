@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -39,7 +40,15 @@ func newStrictWorld(t *testing.T) *strictWorld {
 	w := newWorld(t, up)
 	pool := x509.NewCertPool()
 	pool.AddCert(up.srv.Certificate())
-	gw := gateway.New(w.h.store.DB, w.h.api.Custody, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}), quietLog())
+	// The gateway's errors are kept and shown if the test fails.
+	logs := &syncBuffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("strict gateway log:\n%s", logs.String())
+		}
+	})
+	gw := gateway.New(w.h.store.DB, w.h.api.Custody, egress.Client(egress.Options{AllowLoopback: true, RootCAs: pool}),
+		slog.New(slog.NewTextHandler(logs, nil)))
 	gw.Strict, gw.ArgumentKey = true, bytes.Repeat([]byte{7}, gateway.ArgumentKeySize)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp/{gateway}", gw.Handler())
