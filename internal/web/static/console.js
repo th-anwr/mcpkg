@@ -830,11 +830,13 @@
     });
   }
 
-  // toolGroup is one server's tools in the share dialog. cur lists the tools
-  // shared now, '' meaning all of them.
-  function toolGroup(c, cur) {
+  // toolGroup is one server's tools in a tool picker: the share dialog's, or
+  // the access rule dialog's. cur lists the tools picked now, '' meaning all
+  // of them. o.onFail runs when the server's tool list can't be fetched.
+  function toolGroup(c, cur, o) {
     const d = S.d;
     cur = cur || [];
+    o = o || {};
     const keep = cur.filter((t) => t !== '');
     const all = h('input', { type: 'checkbox', checked: cur.includes('') });
     const list = h('div', { class: 'tool-list' }, h('p', { class: 'tool-note muted' }, c.status === 'ready' ? 'Loading tools…' : 'Save this server’s credential to see its tools. You can still share all of them.'));
@@ -874,9 +876,9 @@
         boxes = tools.map((t) => {
           const box = h('input', { type: 'checkbox', checked: cur.includes(t.name) });
           const about = t.title && t.description ? t.title + ': ' + t.description : t.title || t.description;
-          const row = h('label', { class: 'tool-row' }, box, h('span', { class: 'tool-meta' },
+          const row = h('div', { class: 'tool-entry' }, h('label', { class: 'tool-row' }, box, h('span', { class: 'tool-meta' },
             h('span', { class: 'tool-name' }, h('code', {}, t.name), t.read_only ? pill('Read-only', 'ok') : null, t.destructive ? pill('Destructive', 'bad') : null),
-            about ? h('small', {}, about) : null));
+            about ? h('small', {}, about) : null)), toolDetails(t));
           return { tool: t, box, row, text: (t.name + ' ' + (t.title || '') + ' ' + (t.description || '')).toLowerCase() };
         });
         list.replaceChildren(...boxes.map((b) => b.row));
@@ -885,6 +887,7 @@
         filter(query);
       }).catch((e) => {
         list.replaceChildren(h('p', { class: 'tool-note muted' }, e.message + ' You can still share all of its tools.'));
+        if (o.onFail) o.onFail(e);
       });
     }
     sync();
@@ -896,6 +899,36 @@
         return names.map((tool) => ({ connection_id: c.id, tool }));
       },
     };
+  }
+
+  // toolDetails folds what a tool takes, read from its input schema, and its
+  // full description under the tool's row in a tool picker.
+  function toolDetails(t) {
+    const schema = t.input_schema && typeof t.input_schema === 'object' ? t.input_schema : null;
+    if (!schema && !t.full_description && !t.schema_omitted) return null;
+    const props = schema && schema.properties && typeof schema.properties === 'object' ? Object.entries(schema.properties) : [];
+    const required = new Set(schema && Array.isArray(schema.required) ? schema.required : []);
+    const types = (x) => (Array.isArray(x) ? x.join(' or ') : x);
+    const kind = (p) => {
+      if (!p || typeof p !== 'object') return 'any value';
+      if (Array.isArray(p.enum)) return 'one of ' + p.enum.slice(0, 8).map((x) => JSON.stringify(x)).join(', ') + (p.enum.length > 8 ? ', …' : '');
+      if (p.type === 'array' && p.items && p.items.type) return 'list of ' + types(p.items.type);
+      return types(p.type) || (p.anyOf || p.oneOf ? 'one of several types' : 'any value');
+    };
+    let inputs = null;
+    if (props.length) {
+      inputs = h('ul', { class: 'tool-args' }, props.map(([name, p]) => h('li', {},
+        h('code', {}, name), ' ', h('span', { class: 'muted' }, kind(p) + (required.has(name) ? ', required' : '')),
+        p && p.description ? ': ' + String(p.description).slice(0, 300) : null)));
+    } else if (schema && !schema.$ref && !schema.anyOf && !schema.oneOf && !schema.allOf) {
+      inputs = h('p', { class: 'muted' }, 'Takes no inputs.');
+    }
+    return h('details', { class: 'tool-def' }, h('summary', {}, 'Details'),
+      h('div', { class: 'tool-def-body' },
+        t.full_description ? h('p', {}, t.full_description) : null,
+        inputs,
+        t.schema_omitted ? h('p', { class: 'muted' }, 'Its input schema is too large to show here.') : null,
+        schema ? h('details', {}, h('summary', {}, 'JSON schema'), h('pre', {}, JSON.stringify(schema, null, 2))) : null));
   }
 
   function outcome(state) {
@@ -1264,7 +1297,45 @@
     const conn = select('connection', a.connections.map((c) => [c.id, c.name]), { placeholder: 'Choose a connection', value: pre.connection });
     const connField = field('Connection', conn);
     const tool = input('tool', { placeholder: 'All tools', value: pre.tool || '', maxlength: '200', spellcheck: 'false' });
-    const toolField = field('Tool', tool, { optional: true, hint: 'The exact name the server lists, e.g. ask_question.' });
+    const toolField = field('Tool', tool, { optional: true, hint: 'The exact name the server lists, e.g. ask_question. Once mcpkg can reach the server with its credential, you pick from its list instead.' });
+    // With the server's credential saved, the admin ticks tools from the list
+    // the server reports instead of typing names. Typing stays for servers
+    // whose list can't be fetched.
+    const find = input('tool_filter', { type: 'search', placeholder: 'Search tools', spellcheck: 'false', 'aria-label': 'Search tools' });
+    find.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.preventDefault(); });
+    find.addEventListener('input', () => { if (picker) picker.filter(find.value.trim().toLowerCase()); });
+    const pickHost = h('div');
+    const pickField = block('Tools', h('div', { class: 'tool-picker' }, find, pickHost));
+    let picker = null, pickFor = null, typed = true;
+    const pickTools = (id) => {
+      if (id === pickFor) return;
+      pickFor = id;
+      picker = null;
+      const c = a.connections.find((x) => String(x.id) === id);
+      typed = !c || c.status !== 'ready';
+      if (typed) {
+        pickHost.replaceChildren();
+        return;
+      }
+      const g = toolGroup(c, [pre.tool && String(pre.connection) === id ? pre.tool : ''], {
+        onFail: () => {
+          if (picker !== g) return;
+          picker = null;
+          typed = true;
+          sync();
+        },
+      });
+      picker = g;
+      g.filter(find.value.trim().toLowerCase());
+      pickHost.replaceChildren(g.el);
+    };
+    // picked describes the ticked tools for the rule summary.
+    const picked = () => {
+      const names = picker.value().map((x) => x.tool);
+      if (names.includes('')) return '';
+      if (!names.length) return 'the tools you tick';
+      return names.length <= 3 ? names.join(', ') : names.slice(0, 2).join(', ') + ' and ' + (names.length - 2) + ' more tools';
+    };
     const summary = h('p', { class: 'rule-summary', 'aria-live': 'polite' });
     const ui = openDialog({
       title: 'Add an access rule',
@@ -1274,7 +1345,7 @@
         h('fieldset', { class: 'choice-list' }, h('legend', { class: 'field-label' }, 'Rule type'),
           choice('type', 'gateway', 'Gateway access', 'Lets them into a gateway.', pre.type !== 'connection'),
           choice('type', 'connection', 'Connection use', 'Lets them call a connection’s tools, optionally one tool or only through one gateway.', pre.type === 'connection')),
-        gwField, connField, toolField, summary),
+        gwField, connField, toolField, pickField, summary),
       submit: 'Add rule',
       onSubmit: async (v) => {
         const body = { effect: v.effect === 'deny' ? 'deny' : 'allow', tool: '' };
@@ -1283,6 +1354,20 @@
           body.connection_id = +v.connection;
           if (v.gateway) body.gateway_id = +v.gateway;
           body.tool = (v.tool || '').trim();
+          if (picker && !typed) {
+            const names = picker.value().map((x) => x.tool);
+            if (!names.length) throw new Error('Tick at least one tool, or All tools.');
+            body.tool = names[0];
+            if (names.length > 1) {
+              // One rule per ticked tool, all added or none.
+              delete body.tool;
+              body.tools = names;
+              await api('POST', d.base + '/grants/batch', body);
+              if (pre.after) pre.after();
+              await refresh(names.length + ' rules added.');
+              return;
+            }
+          }
         } else {
           body.gateway_id = +v.gateway;
         }
@@ -1294,8 +1379,12 @@
     const sync = () => {
       const v = Object.fromEntries(new FormData(ui.form).entries());
       const isConn = v.type === 'connection';
+      const hasConn = isConn && !!v.connection;
+      if (hasConn) pickTools(v.connection);
       connField.hidden = !isConn;
-      toolField.hidden = !isConn;
+      toolField.hidden = !hasConn || !typed;
+      pickField.hidden = !hasConn || typed;
+      if (hasConn && !typed) v.tool = picked();
       conn.required = isConn;
       gw.required = !isConn;
       gwLabel.textContent = isConn ? 'Only through gateway (optional)' : 'Gateway';
