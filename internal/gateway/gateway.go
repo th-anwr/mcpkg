@@ -833,6 +833,7 @@ func (g *Gateway) ToolInfos(ctx context.Context, workspaceID, connectionID, prin
 			info.ReadOnly = a.ReadOnlyHint
 			info.Destructive = !a.ReadOnlyHint && a.DestructiveHint != nil && *a.DestructiveHint
 		}
+		pickerDefinition(&info, t)
 		out = append(out, info)
 	}
 	return out, nil
