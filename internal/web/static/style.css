@@ -168,7 +168,9 @@ button.link:hover { text-decoration: underline; }
 }
 .field textarea, textarea.input { height: auto; min-height: 84px; padding: 8px 12px; resize: vertical; }
 select.input, .field select, .filters select { appearance: none; -webkit-appearance: none; padding-right: 34px; background-image: var(--chevron); background-repeat: no-repeat; background-position: right 10px center; background-size: 16px; cursor: pointer; }
-.input::placeholder, .field input::placeholder { color: var(--text-3); opacity: 1; }
+/* Every placeholder is the quiet grey: the browser's own is too faint on
+   dark surfaces (3.45:1 on the Add a server field). */
+::placeholder { color: var(--text-3); opacity: 1; }
 .input:focus, .field input:focus, .field select:focus, .field textarea:focus, .submit-form input:focus, .filters select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
 .field { display: grid; gap: 6px; min-width: 0; margin: 0; }
 .field-label { font: 500 13px/1.3 var(--font); color: var(--text); }
