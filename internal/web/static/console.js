@@ -876,7 +876,7 @@
         boxes = tools.map((t) => {
           const box = h('input', { type: 'checkbox', checked: cur.includes(t.name) });
           const about = t.title && t.description ? t.title + ': ' + t.description : t.title || t.description;
-          const row = h('div', { class: 'tool-item' }, h('label', { class: 'tool-row' }, box, h('span', { class: 'tool-meta' },
+          const row = h('div', { class: 'tool-entry' }, h('label', { class: 'tool-row' }, box, h('span', { class: 'tool-meta' },
             h('span', { class: 'tool-name' }, h('code', {}, t.name), t.read_only ? pill('Read-only', 'ok') : null, t.destructive ? pill('Destructive', 'bad') : null),
             about ? h('small', {}, about) : null)), toolDetails(t));
           return { tool: t, box, row, text: (t.name + ' ' + (t.title || '') + ' ' + (t.description || '')).toLowerCase() };

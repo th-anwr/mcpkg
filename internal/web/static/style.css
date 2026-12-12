@@ -834,8 +834,8 @@ body:not(.app-page)::before {
 .tool-meta small { color: var(--text-2); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
 .tool-note { margin: 0; padding: 10px 12px; font-size: 13px; }
 /* A tool's row and its folded details (input schema, full description). */
-.tool-item { border-top: 1px solid var(--line); }
-.tool-item:first-child { border-top: 0; }
+.tool-entry { border-top: 1px solid var(--line); }
+.tool-entry:first-child { border-top: 0; }
 .tool-def { padding: 0 12px 8px 36px; font-size: 12.5px; }
 .tool-def summary { width: max-content; cursor: pointer; color: var(--accent); }
 .tool-def-body { display: grid; gap: 6px; margin-top: 6px; }
