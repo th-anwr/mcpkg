@@ -17,22 +17,22 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <div class="{{if eq .Nav "console"}}topbar-inner full{{else}}wrap topbar-inner{{end}}">
-    <a class="logo" href="/" aria-label="{{.Site}} home"><span class="logo-mark" aria-hidden="true">{}</span><span>{{.Site}}</span></a>
-    <form class="topsearch" action="/search" role="search">
+    <a class="brand" href="/" aria-label="{{.Site}} labs home"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><defs><mask id="mk-h" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32"><rect width="32" height="32" fill="#fff"/><g fill="none" stroke="#000" stroke-width="2.3" stroke-linecap="round"><path d="M-1 11.5C6 10.5 10.5 4.8 17.5 4.4C22.5 4.1 26.5 6.4 33 9.5"/><path d="M-1 19.5C7 18.5 12 11.6 18.6 11.3C23.6 11.1 27 14.2 33 17.5"/><path d="M-1 27.5C8 26.6 13.4 19.2 19.8 19C24.6 18.8 27.6 21.8 33 25.5"/></g><circle cx="23.6" cy="26.1" r="2.4" fill="#000"/></mask></defs><rect x="1" y="1" width="30" height="30" rx="8.5" fill="currentColor" mask="url(#mk-h)"/></svg><span>{{.Site}}</span><span class="brand-labs">labs</span></a>
+    {{if and (ne .Nav "home") (ne .Nav "search")}}<form class="topsearch" action="/search" role="search">
       <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-      <input name="q" value="{{.Query}}" placeholder="Search MCP servers: youtube, postgres, browser…" aria-label="Search MCP servers" autocomplete="off">
-      <button type="submit">Search</button>
-    </form>
+      <input name="q" value="{{.Query}}" placeholder="Search servers" aria-label="Search MCP servers" autocomplete="off">
+      <button type="submit" class="sr-only">Search</button>
+    </form>{{end}}
     <nav class="topnav" aria-label="Main">
-      <a class="navlink hide-md" href="/search"{{if eq .Nav "search"}} aria-current="page"{{end}}>Browse</a>
-      <a class="navlink hide-md" href="/agents"{{if eq .Nav "agents"}} aria-current="page"{{end}}>For agents</a>
-      {{if .SignIn}}<a class="navlink" href="/console"{{if eq .Nav "console"}} aria-current="page"{{end}}>Dashboard</a>{{end}}
+      <a class="navlink hide-s" href="/search"{{if eq .Nav "search"}} aria-current="page"{{end}}>Browse</a>
+      <a class="navlink hide-s" href="/agents"{{if eq .Nav "agents"}} aria-current="page"{{end}}>For agents</a>
+      {{if .SignIn}}<a class="navlink hide-s" href="/console"{{if eq .Nav "console"}} aria-current="page"{{end}}>Dashboard</a>{{end}}
+      <a class="navlink" href="/submit"{{if eq .Nav "submit"}} aria-current="page"{{end}}>Add a server</a>
+      {{if .SignIn}}<a class="navlink" href="/account"{{if eq .Nav "account"}} aria-current="page"{{end}}>Account</a>{{end}}
       <button type="button" class="icon-btn theme-toggle" data-theme-toggle aria-label="Switch theme" title="Switch theme">
         <svg class="icon i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
         <svg class="icon i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
       </button>
-      {{if .SignIn}}<a class="icon-btn" href="/account" aria-label="Account" title="Account"{{if eq .Nav "account"}} aria-current="page"{{end}}><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></a>{{end}}
-      <a href="/submit" class="btn sm"{{if eq .Nav "submit"}} aria-current="page"{{end}}>Add a server</a>
     </nav>
   </div>
 </header>
@@ -42,10 +42,8 @@
 </main>
 <footer class="footer">
   <div class="wrap footer-inner">
-    <div>
-      <strong>{{.Site}}</strong> indexes open-source MCP servers from the official MCP Registry, npm, PyPI, crates.io and GitHub,
-      then checks each one: repo health, static security scan, sandboxed smoke test. Scores are computed by code, not by an AI.
-    </div>
+    <p class="foot-mark"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><defs><mask id="mk-f" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32"><rect width="32" height="32" fill="#fff"/><g fill="none" stroke="#000" stroke-width="2.3" stroke-linecap="round"><path d="M-1 11.5C6 10.5 10.5 4.8 17.5 4.4C22.5 4.1 26.5 6.4 33 9.5"/><path d="M-1 19.5C7 18.5 12 11.6 18.6 11.3C23.6 11.1 27 14.2 33 17.5"/><path d="M-1 27.5C8 26.6 13.4 19.2 19.8 19C24.6 18.8 27.6 21.8 33 25.5"/></g><circle cx="23.6" cy="26.1" r="2.4" fill="#000"/></mask></defs><rect x="1" y="1" width="30" height="30" rx="8.5" fill="currentColor" mask="url(#mk-f)"/></svg><span><b>{{.Site}} labs</b> lists open-source MCP servers from the official MCP Registry, npm, PyPI, crates.io and GitHub,
+      then checks each one: repo health, a static security scan and a sandboxed start. Scores are computed by code, not by an AI.</span></p>
     <nav aria-label="Footer">
       <a href="/agents">Agent API</a>
       <a href="/llms.txt">llms.txt</a>
