@@ -2,34 +2,34 @@
    Tokens first. Light is the default; dark follows the system unless the
    visitor picked a theme (theme.js sets data-theme on <html> before paint). */
 :root {
-  --bg: #faf9f6;          /* paper */
-  --canvas: #f4f2ec;
+  --bg: #fafafa;          /* paper */
+  --canvas: #f4f4f4;
   --surface: #ffffff;
-  --surface-2: #f2f0ea;
-  --surface-3: #e9e6de;
-  --line: #e7e4dc;        /* rule */
-  --line-strong: #d6d2c7;
-  --control: #8a877f; /* input borders: 3:1 against white */
-  --text: #1c1b19;        /* ink */
-  --text-2: #57554f;
-  --text-3: #726f67;      /* quiet text, 4.5:1 on paper */
-  --accent: #2c5a87;      /* survey blue: the mark, the main action, focus */
-  --accent-2: #234a70;
-  --accent-soft: #e9eff5;
+  --surface-2: #f4f4f4;
+  --surface-3: #e9e9e9;
+  --line: #e6e6e6;        /* rule */
+  --line-strong: #d4d4d4;
+  --control: #8a8a8a; /* input borders: 3:1 against white */
+  --text: #191919;        /* ink */
+  --text-2: #555555;
+  --text-3: #6f6f6f;      /* quiet text, 4.5:1 on paper */
+  --accent: #191919;      /* ink: the mark, the main action, focus */
+  --accent-2: #3a3a3a;
+  --accent-soft: #ececec;
   --on-accent: #ffffff;
-  --ring: rgba(44, 90, 135, .28);
+  --ring: rgba(25, 25, 25, .16);
   --ok: #3d7a4f;   --ok-soft: #e8f1ea;   /* starts */
   --key: #a5671a;  --key-soft: #f6eedf;  /* needs a key */
   --bad: #b0432c;  --bad-soft: #f8e9e4; --on-bad: #ffffff; /* fails */
-  --info: #2c5a87; --info-soft: #e9eff5;
-  --off: #a8a59c;
+  --info: #555555; --info-soft: #ececec;
+  --off: #a3a3a3;
   --g-a: #3d7a4f; --g-b: #5d7a3a; --g-c: #a5671a; --g-d: #b2572a; --g-f: #b0432c;
-  --code-bg: #f1efe8;
-  --overlay: rgba(28, 27, 25, .45);
-  --shadow-xs: 0 1px 2px rgba(30, 25, 15, .04);
-  --shadow: 0 1px 2px rgba(30, 25, 15, .04), 0 6px 20px rgba(30, 25, 15, .05);
-  --shadow-lg: 0 18px 40px -12px rgba(30, 25, 15, .22), 0 4px 10px -4px rgba(30, 25, 15, .06);
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23726f67' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --code-bg: #f2f2f2;
+  --overlay: rgba(20, 20, 20, .45);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, .04);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 6px 20px rgba(0, 0, 0, .05);
+  --shadow-lg: 0 18px 40px -12px rgba(0, 0, 0, .22), 0 4px 10px -4px rgba(0, 0, 0, .06);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236f6f6f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
   --radius: 12px;
   --radius-m: 8px;
   --radius-s: 6px;
@@ -41,50 +41,50 @@
   --serif: "Iowan Old Style", "Charter", "Source Serif 4", Georgia, serif; /* page titles only */
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   /* Home page contour art: contours.svg reads these through <use>. */
-  --art-line: #d6d2c7; --art-strong: #aeaaa1; --art-brand: #8a9caa;
-  /* Quiet tints for console stat icons and the sign-in page. */
-  --hue-indigo: #2c5a87; --hue-indigo-bg: rgba(44, 90, 135, .10);
-  --hue-violet: #57554f; --hue-violet-bg: rgba(87, 85, 79, .10);
-  --hue-pink: #b0432c;   --hue-pink-bg: rgba(176, 67, 44, .10);
-  --hue-orange: #a5671a; --hue-orange-bg: rgba(165, 103, 26, .12);
+  --art-line: #d4d4d4; --art-strong: #ababab; --art-brand: #8c8c8c;
+  /* Quiet tints for the sign-in page's points (and the console's hidden stat icons). */
+  --hue-indigo: #191919; --hue-indigo-bg: rgba(0, 0, 0, .06);
+  --hue-violet: #555555; --hue-violet-bg: rgba(0, 0, 0, .06);
+  --hue-pink: #555555;   --hue-pink-bg: rgba(0, 0, 0, .06);
+  --hue-orange: #555555; --hue-orange-bg: rgba(0, 0, 0, .06);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #1d1c1a; --canvas: #191816; --surface: #262522; --surface-2: #2c2a27; --surface-3: #35332f;
-    --line: #33312d; --line-strong: #45423c; --control: #7a776f;
-    --text: #ecebe6; --text-2: #b6b3aa; --text-3: #8a877e;
-    --accent: #8db4dc; --accent-2: #a9c7e6; --accent-soft: #233140; --on-accent: #14202c; --ring: rgba(141, 180, 220, .35);
-    --ok: #79b58a; --ok-soft: #1f2e24; --key: #d6a25a; --key-soft: #33291a; --bad: #e08a72; --bad-soft: #3b241e; --on-bad: #1d1c1a;
-    --info: #8db4dc; --info-soft: #233140; --off: #6e6b63;
+    --bg: #1a1a1a; --canvas: #161616; --surface: #222222; --surface-2: #282828; --surface-3: #323232;
+    --line: #303030; --line-strong: #424242; --control: #777777;
+    --text: #ececec; --text-2: #b3b3b3; --text-3: #8c8c8c;
+    --accent: #ececec; --accent-2: #ffffff; --accent-soft: #2e2e2e; --on-accent: #161616; --ring: rgba(236, 236, 236, .24);
+    --ok: #79b58a; --ok-soft: #1f2e24; --key: #d6a25a; --key-soft: #33291a; --bad: #e08a72; --bad-soft: #3b241e; --on-bad: #161616;
+    --info: #b3b3b3; --info-soft: #2e2e2e; --off: #6b6b6b;
     --g-a: #79b58a; --g-b: #a3b56e; --g-c: #d6a25a; --g-d: #df9a6a; --g-f: #e08a72;
-    --code-bg: #22211e; --overlay: rgba(0, 0, 0, .6);
+    --code-bg: #1f1f1f; --overlay: rgba(0, 0, 0, .6);
     --shadow-xs: none; --shadow: 0 1px 2px rgba(0, 0, 0, .25), 0 8px 24px rgba(0, 0, 0, .18); --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, .65);
-    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a877e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-    --art-line: #45423c; --art-strong: #6b6860; --art-brand: #657584;
-    --hue-indigo: #8db4dc; --hue-indigo-bg: rgba(141, 180, 220, .14);
-    --hue-violet: #b6b3aa; --hue-violet-bg: rgba(182, 179, 170, .12);
-    --hue-pink: #e08a72;   --hue-pink-bg: rgba(224, 138, 114, .14);
-    --hue-orange: #d6a25a; --hue-orange-bg: rgba(214, 162, 90, .14);
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8c8c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    --art-line: #424242; --art-strong: #666666; --art-brand: #8a8a8a;
+    --hue-indigo: #ececec; --hue-indigo-bg: rgba(255, 255, 255, .08);
+    --hue-violet: #b3b3b3; --hue-violet-bg: rgba(255, 255, 255, .08);
+    --hue-pink: #b3b3b3;   --hue-pink-bg: rgba(255, 255, 255, .08);
+    --hue-orange: #b3b3b3; --hue-orange-bg: rgba(255, 255, 255, .08);
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #1d1c1a; --canvas: #191816; --surface: #262522; --surface-2: #2c2a27; --surface-3: #35332f;
-  --line: #33312d; --line-strong: #45423c; --control: #7a776f;
-  --text: #ecebe6; --text-2: #b6b3aa; --text-3: #8a877e;
-  --accent: #8db4dc; --accent-2: #a9c7e6; --accent-soft: #233140; --on-accent: #14202c; --ring: rgba(141, 180, 220, .35);
-  --ok: #79b58a; --ok-soft: #1f2e24; --key: #d6a25a; --key-soft: #33291a; --bad: #e08a72; --bad-soft: #3b241e; --on-bad: #1d1c1a;
-  --info: #8db4dc; --info-soft: #233140; --off: #6e6b63;
+  --bg: #1a1a1a; --canvas: #161616; --surface: #222222; --surface-2: #282828; --surface-3: #323232;
+  --line: #303030; --line-strong: #424242; --control: #777777;
+  --text: #ececec; --text-2: #b3b3b3; --text-3: #8c8c8c;
+  --accent: #ececec; --accent-2: #ffffff; --accent-soft: #2e2e2e; --on-accent: #161616; --ring: rgba(236, 236, 236, .24);
+  --ok: #79b58a; --ok-soft: #1f2e24; --key: #d6a25a; --key-soft: #33291a; --bad: #e08a72; --bad-soft: #3b241e; --on-bad: #161616;
+  --info: #b3b3b3; --info-soft: #2e2e2e; --off: #6b6b6b;
   --g-a: #79b58a; --g-b: #a3b56e; --g-c: #d6a25a; --g-d: #df9a6a; --g-f: #e08a72;
-  --code-bg: #22211e; --overlay: rgba(0, 0, 0, .6);
+  --code-bg: #1f1f1f; --overlay: rgba(0, 0, 0, .6);
   --shadow-xs: none; --shadow: 0 1px 2px rgba(0, 0, 0, .25), 0 8px 24px rgba(0, 0, 0, .18); --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, .65);
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a877e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-  --art-line: #45423c; --art-strong: #6b6860; --art-brand: #657584;
-  --hue-indigo: #8db4dc; --hue-indigo-bg: rgba(141, 180, 220, .14);
-  --hue-violet: #b6b3aa; --hue-violet-bg: rgba(182, 179, 170, .12);
-  --hue-pink: #e08a72;   --hue-pink-bg: rgba(224, 138, 114, .14);
-  --hue-orange: #d6a25a; --hue-orange-bg: rgba(214, 162, 90, .14);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8c8c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --art-line: #424242; --art-strong: #666666; --art-brand: #8a8a8a;
+  --hue-indigo: #ececec; --hue-indigo-bg: rgba(255, 255, 255, .08);
+  --hue-violet: #b3b3b3; --hue-violet-bg: rgba(255, 255, 255, .08);
+  --hue-pink: #b3b3b3;   --hue-pink-bg: rgba(255, 255, 255, .08);
+  --hue-orange: #b3b3b3; --hue-orange-bg: rgba(255, 255, 255, .08);
   color-scheme: dark;
 }
 
@@ -95,6 +95,11 @@ html { -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--topbar-h) 
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 var(--font); -webkit-font-smoothing: antialiased; overflow-x: clip; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* Links are ink, so a link inside running text keeps a soft underline. */
+:is(p, li, dd, td, .alert, .callout, .field-hint, .empty-box):not(.crumb, .hints) a:not([class]),
+.side-block :is(a.small, .agent-link) { text-decoration: underline; text-decoration-color: var(--control); text-underline-offset: 2px; }
+:is(p, li, dd, td, .alert, .callout, .field-hint, .empty-box):not(.crumb, .hints) a:not([class]):hover,
+.side-block :is(a.small, .agent-link):hover { text-decoration-color: currentColor; }
 code, pre, kbd { font-family: var(--mono); font-size: .9em; }
 :not(pre) > code { background: var(--code-bg); border: 1px solid var(--line); padding: .05em .35em; border-radius: 5px; }
 h1, h2, h3 { line-height: 1.25; letter-spacing: -.01em; }
@@ -206,7 +211,7 @@ select.input, .field select, .filters select { appearance: none; -webkit-appeara
 .alert.ok > .icon { color: var(--ok); }
 .alert.warn { background: var(--key-soft); border-color: color-mix(in srgb, var(--key) 30%, transparent); }
 .alert.warn > .icon { color: var(--key); }
-.alert.info { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 25%, transparent); }
+.alert.info { background: var(--surface); border-color: var(--line-strong); }
 .alert.info > .icon { color: var(--accent); }
 .alert .alert-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .callout { border-radius: var(--radius-m); padding: 12px 14px; margin: 0 0 14px; background: var(--surface-2); border: 1px solid var(--line); }
@@ -618,39 +623,9 @@ a.row-name:hover { color: var(--accent); }
 .footer nav { display: flex; flex-wrap: wrap; gap: 6px 18px; align-content: flex-start; }
 .footer nav a { color: var(--text-2); }
 
-/* Workspace console: black, grey and white, a tinted sidebar, and sections
-   that are a small heading over one flat, hairline box. No floating cards, no
-   shadows, no coloured icon tiles. Green and red only say how things went, as
-   on the home page's tally (amber still means a key is missing); the public
-   pages keep survey blue. Same token names, console values. */
-body.app-page {
-  --bg: #fafafa; --canvas: #f4f4f4; --surface: #ffffff; --surface-2: #f4f4f4; --surface-3: #e9e9e9;
-  --line: #e6e6e6; --line-strong: #d4d4d4; --control: #8a8a8a;
-  --text: #191919; --text-2: #555555; --text-3: #6f6f6f;
-  --accent: #191919; --accent-2: #3a3a3a; --accent-soft: #ececec; --on-accent: #ffffff; --ring: rgba(25, 25, 25, .16);
-  --info: #555555; --info-soft: #ececec; --off: #a3a3a3; --code-bg: #f2f2f2; --overlay: rgba(20, 20, 20, .45);
-  background: var(--bg);
-}
-:root[data-theme="dark"] body.app-page {
-  --bg: #1a1a1a; --canvas: #161616; --surface: #222222; --surface-2: #282828; --surface-3: #323232;
-  --line: #303030; --line-strong: #424242; --control: #777777;
-  --text: #ececec; --text-2: #b3b3b3; --text-3: #8c8c8c;
-  --accent: #ececec; --accent-2: #ffffff; --accent-soft: #2e2e2e; --on-accent: #161616; --ring: rgba(236, 236, 236, .24);
-  --info: #b3b3b3; --info-soft: #2e2e2e; --off: #6b6b6b; --code-bg: #1f1f1f; --overlay: rgba(0, 0, 0, .6);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) body.app-page {
-    --bg: #1a1a1a; --canvas: #161616; --surface: #222222; --surface-2: #282828; --surface-3: #323232;
-    --line: #303030; --line-strong: #424242; --control: #777777;
-    --text: #ececec; --text-2: #b3b3b3; --text-3: #8c8c8c;
-    --accent: #ececec; --accent-2: #ffffff; --accent-soft: #2e2e2e; --on-accent: #161616; --ring: rgba(236, 236, 236, .24);
-    --info: #b3b3b3; --info-soft: #2e2e2e; --off: #6b6b6b; --code-bg: #1f1f1f; --overlay: rgba(0, 0, 0, .6);
-  }
-}
-/* Notices are a white box with a hairline, not a tint. */
-body.app-page .alert.info { background: var(--surface); border-color: var(--line-strong); }
-/* Links in console text are ink too, so they keep an underline. */
-body.app-page :is(.alert, .field-hint, .empty-box, .confirm-text, .page-head p, .card-head p, .modal-head p) a:not(.btn) { text-decoration: underline; text-underline-offset: 2px; }
+/* Workspace console: a tinted sidebar, and sections that are a small heading
+   over one flat, hairline box. No floating cards, no shadows, no coloured icon
+   tiles. */
 .app { display: grid; grid-template-columns: 244px minmax(0, 1fr); min-height: calc(100vh - var(--topbar-h) - 1px); }
 .sidebar { position: sticky; top: calc(var(--topbar-h) + 1px); align-self: start; height: calc(100vh - var(--topbar-h) - 1px); overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 14px 12px; background: var(--canvas); border-right: 1px solid var(--line); }
 .ws-switch { position: relative; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border: 1px solid transparent; border-radius: var(--radius-m); }
@@ -794,9 +769,9 @@ fieldset.choice-list legend { padding: 0; margin-bottom: 8px; }
 .empty-box .empty-icon { width: auto; height: auto; margin-bottom: 4px; border: 0; background: none; color: var(--text-3); }
 .empty-box .empty-icon .icon { width: 22px; height: 22px; }
 
-/* Brand: one colour, survey blue, for the mark, the main action and focus on
-   the public pages (the console swaps it for ink, above). No gradients and no
-   glows. */
+/* Brand: ink. Black, grey and white for the mark, the main action, focus and
+   the current place; green, amber and red only say how things went, as in the
+   home page's tally and the grades. No gradients and no glows. */
 ::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .grad-text { color: var(--accent); }
 .auth-mark { background: var(--accent); color: var(--on-accent); }
