@@ -1,57 +1,57 @@
 {{define "content"}}{{$p := .Params}}
-<div class="search-layout">
-  <aside class="filters" aria-label="Filters">
-    <form action="/search" class="filter-form">
-      <input type="hidden" name="q" value="{{$p.Query}}">
-      {{with $p.Category}}<input type="hidden" name="category" value="{{.}}">{{end}}
-      <fieldset>
-        <legend>Smoke test</legend>
-        <label><input type="radio" name="status" value=""{{if eq $p.SmokeStatus ""}} checked{{end}}> Any</label>
-        <label><input type="radio" name="status" value="works"{{if eq $p.SmokeStatus "works"}} checked{{end}}> Discovery passed</label>
-        <label><input type="radio" name="status" value="needs_credentials"{{if eq $p.SmokeStatus "needs_credentials"}} checked{{end}}> Needs API key</label>
-      </fieldset>
-      <fieldset>
-        <legend>Minimum grade</legend>
-        <label><input type="radio" name="grade" value=""{{if eq $p.MinGrade ""}} checked{{end}}> Any</label>
-        <label><input type="radio" name="grade" value="A"{{if eq $p.MinGrade "A"}} checked{{end}}> A</label>
-        <label><input type="radio" name="grade" value="B"{{if eq $p.MinGrade "B"}} checked{{end}}> B or better</label>
-        <label><input type="radio" name="grade" value="C"{{if eq $p.MinGrade "C"}} checked{{end}}> C or better</label>
-      </fieldset>
-      <fieldset>
-        <legend>Sort</legend>
-        <select name="sort" aria-label="Sort">
+<section class="results">
+  <h1 class="title sm">{{.Title}}</h1>
+  <form class="search-form" action="/search" role="search">
+    <div class="big-search">
+      <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input name="q" value="{{$p.Query}}" placeholder="Search MCP servers" aria-label="Search MCP servers" autocomplete="off">
+      <button type="submit">Search</button>
+    </div>
+    <div class="filters" role="group" aria-label="Filters">
+      <label>Smoke test
+        <select name="status">
+          <option value=""{{if eq $p.SmokeStatus ""}} selected{{end}}>Any</option>
+          <option value="works"{{if eq $p.SmokeStatus "works"}} selected{{end}}>Discovery passed</option>
+          <option value="needs_credentials"{{if eq $p.SmokeStatus "needs_credentials"}} selected{{end}}>Needs API key</option>
+        </select>
+      </label>
+      <label>Grade
+        <select name="grade">
+          <option value=""{{if eq $p.MinGrade ""}} selected{{end}}>Any</option>
+          <option value="A"{{if eq $p.MinGrade "A"}} selected{{end}}>A</option>
+          <option value="B"{{if eq $p.MinGrade "B"}} selected{{end}}>B or better</option>
+          <option value="C"{{if eq $p.MinGrade "C"}} selected{{end}}>C or better</option>
+        </select>
+      </label>
+      {{if .Categories}}<label>Category
+        <select name="category">
+          <option value=""{{if eq $p.Category ""}} selected{{end}}>All</option>
+          {{range .Categories}}<option value="{{.Category}}"{{if eq $p.Category .Category}} selected{{end}}>{{catLabel .Category}} ({{.Count}})</option>{{end}}
+        </select>
+      </label>{{else}}{{with $p.Category}}<input type="hidden" name="category" value="{{.}}">{{end}}{{end}}
+      <label>Sort
+        <select name="sort">
           <option value=""{{if eq $p.Sort ""}} selected{{end}}>Best match</option>
           <option value="score"{{if eq $p.Sort "score"}} selected{{end}}>Trust score</option>
           <option value="stars"{{if eq $p.Sort "stars"}} selected{{end}}>Stars</option>
           <option value="recent"{{if eq $p.Sort "recent"}} selected{{end}}>Recently updated</option>
         </select>
-      </fieldset>
-      <button type="submit" class="btn-small">Apply</button>
-    </form>
-    {{with .Categories}}
-    <nav class="cat-list" aria-label="Categories">
-      <h3>Categories</h3>
-      <a href="/search?q={{$p.Query}}"{{if eq $p.Category ""}} aria-current="page"{{end}}><span>All</span></a>
-      {{range .}}<a href="/search?q={{$p.Query}}&amp;category={{.Category}}"{{if eq $p.Category .Category}} aria-current="page"{{end}}><span>{{catLabel .Category}}</span><small>{{.Count}}</small></a>{{end}}
-    </nav>
-    {{end}}
-  </aside>
-  <section class="results">
-    <h1 class="results-title">{{.Title}}</h1>
-    <p class="muted">{{if gt .Total 1000}}1,000+ servers{{else}}{{num .Total}} server{{if ne .Total 1}}s{{end}}{{end}}{{with $p.Category}} in {{catLabel .}}{{end}}</p>
-    {{if .Results}}
-    <ul class="rows">{{range .Results}}{{template "row" .}}{{end}}</ul>
-    <nav class="pager" aria-label="Pages">
-      {{with .PrevPage}}<a href="{{.}}" rel="prev">← Previous</a>{{end}}
-      {{with .NextPage}}<a href="{{.}}" rel="next">Next →</a>{{end}}
-    </nav>
-    {{else}}
-    <div class="empty-state">
-      <p>No servers match{{with $p.Query}} “{{.}}”{{end}}.</p>
-      <p>Know one that should be here? <a href="/submit">Add it</a>.</p>
+      </label>
+      <button type="submit" class="btn sm secondary">Apply</button>
     </div>
-    {{end}}
-  </section>
-</div>
+  </form>
+  <p class="result-count">{{if gt .Total 1000}}1,000+ servers{{else}}{{num .Total}} server{{if ne .Total 1}}s{{end}}{{end}}{{with $p.Category}} in {{catLabel .}}{{end}}</p>
+  {{if .Results}}
+  <ul class="rows">{{range .Results}}{{template "row" .}}{{end}}</ul>
+  <nav class="pager" aria-label="Pages">
+    {{with .PrevPage}}<a href="{{.}}" rel="prev">&larr; Previous</a>{{else}}<span></span>{{end}}
+    {{with .NextPage}}<a href="{{.}}" rel="next">Next page &rarr;</a>{{end}}
+  </nav>
+  {{else}}
+  <div class="empty-state">
+    <p>No servers match{{with $p.Query}} &ldquo;{{.}}&rdquo;{{end}}.</p>
+    <p>Know one that should be here? <a href="/submit">Add it</a>.</p>
+  </div>
+  {{end}}
+</section>
 {{end}}
-

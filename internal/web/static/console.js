@@ -104,6 +104,38 @@
     return s;
   }
 
+  // mark draws the round, abstract badge of a workspace or a person: two to
+  // four flat shapes in the theme's greys. A hash of the seed picks the shapes,
+  // the turn and the tone, so the same workspace or person always gets the same
+  // badge. It is decorative: the name is always written next to it.
+  const MARKS = [
+    [['rect', { x: 0, y: 0, width: 16, height: 32, class: 'm1' }], ['circle', { cx: 16, cy: 16, r: 7, class: 'm2' }]],
+    [['circle', { cx: 0, cy: 32, r: 22, class: 'm1' }], ['circle', { cx: 23, cy: 9, r: 4, class: 'm2' }]],
+    [['circle', { cx: 12, cy: 12, r: 8, class: 'm2' }], ['circle', { cx: 20, cy: 20, r: 8, class: 'm1' }]],
+    [['rect', { x: 0, y: 0, width: 11, height: 32, class: 'm1' }], ['rect', { x: 11, y: 0, width: 10, height: 32, class: 'm2' }]],
+    [['path', { d: 'M4 32a12 12 0 0 1 24 0z', class: 'm1' }], ['circle', { cx: 16, cy: 9, r: 4, class: 'm2' }]],
+    [['path', { d: 'M0 0h32L0 32z', class: 'm1' }], ['circle', { cx: 22, cy: 22, r: 5, class: 'm2' }]],
+    [['circle', { cx: 10, cy: 10, r: 4.5, class: 'm1' }], ['circle', { cx: 22, cy: 22, r: 4.5, class: 'm1' }],
+      ['circle', { cx: 22, cy: 10, r: 4.5, class: 'm2' }], ['circle', { cx: 10, cy: 22, r: 4.5, class: 'm2' }]],
+    [['path', { d: 'M16 3l13 13-13 13L3 16z', class: 'm1' }], ['circle', { cx: 16, cy: 16, r: 4, class: 'm3' }]],
+  ];
+  function mark(seed, size) {
+    let n = 2166136261;
+    for (const ch of String(seed || '?')) n = Math.imul(n ^ ch.codePointAt(0), 16777619) >>> 0;
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('viewBox', '0 0 32 32');
+    svg.setAttribute('focusable', 'false');
+    const g = document.createElementNS(SVG, 'g');
+    g.setAttribute('transform', 'rotate(' + ((n >>> 3) % 4) * 90 + ' 16 16)');
+    for (const [tag, attrs] of MARKS[n % MARKS.length]) {
+      const el = document.createElementNS(SVG, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      g.append(el);
+    }
+    svg.append(g);
+    return h('span', { class: 'avatar mark tone-' + ((n >>> 5) % 3) + (size ? ' ' + size : ''), 'aria-hidden': 'true' }, svg);
+  }
+
   /* ---------- Formatting ---------- */
 
   const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -116,7 +148,6 @@
   const fmtNum = (n) => numbers.format(n || 0);
   const cap = (s) => (s ? String(s)[0].toUpperCase() + String(s).slice(1) : '');
   const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
-  const initial = (s) => (String(s || '').trim()[0] || '?').toUpperCase();
   const money = (cents) => 'US$' + (cents / 100).toFixed(0);
   const daysLeft = (s) => Math.max(0, Math.ceil((new Date(s).getTime() - Date.now()) / 86400000));
   const hoursLeft = (s) => {
@@ -351,6 +382,7 @@
       meId: findMe(ws),
     };
     d.memberName = (pid) => { const m = d.members[pid]; return m ? m.name || m.email || 'Member ' + pid : 'Former member'; };
+    d.memberMark = (pid) => { const m = d.members[pid]; return mark(m ? m.email || m.name || 'member ' + pid : 'former ' + pid); };
     d.connName = (cid) => (d.conns[cid] ? d.conns[cid].name : 'Connection ' + cid);
     d.gwName = (gid) => (d.gws[gid] ? d.gws[gid].name : 'Gateway ' + gid);
     d.groupName = (gid) => (d.groups[gid] ? d.groups[gid].name : 'Group ' + gid);
@@ -463,7 +495,7 @@
     const a = S.me.account;
     const out = h('form', { method: 'post', action: '/signout' },
       h('button', { type: 'submit', class: 'icon-btn', 'aria-label': 'Sign out', title: 'Sign out' }, icon('logout')));
-    return h('div', { class: 'sb-account' }, h('span', { class: 'avatar' }, initial(a.name || a.email)),
+    return h('div', { class: 'sb-account' }, mark(a.email || a.name),
       h('div', { class: 'who-meta' }, h('b', {}, a.name || a.email || 'You'), h('span', {}, a.email || providerName(a.provider))), out);
   }
 
@@ -479,7 +511,7 @@
       else if (v === '__new') newWorkspaceDialog();
       else if (v !== d.id) location.hash = encodeURIComponent(v);
     });
-    const switcher = h('div', { class: 'ws-switch' }, h('span', { class: 'avatar sq' }, initial(ws.name)),
+    const switcher = h('div', { class: 'ws-switch' }, mark(ws.id),
       h('div', { class: 'ws-meta' }, h('b', {}, ws.name), h('span', {}, cap(ws.role) + ' · ' + planTitle(p))), icon('chevrons'), sel);
     const item = (pg, label, ic, count) => h('a', { class: 'nav-link', href: link(pg), 'aria-current': page === pg ? 'page' : null },
       icon(ic), h('span', {}, label), count ? h('span', { class: 'count' }, String(count)) : null);
@@ -528,7 +560,7 @@
     const create = btn('New workspace', { ic: 'plus', onclick: newWorkspaceDialog });
     const body = list.length
       ? h('div', { class: 'ws-grid' }, list.map((w) => h('a', { class: 'card ws-card', href: '#' + encodeURIComponent(w.id) },
-        h('div', { class: 'ws-card-top' }, h('span', { class: 'avatar sq lg' }, initial(w.name)),
+        h('div', { class: 'ws-card-top' }, mark(w.id, 'lg'),
           h('div', {}, h('b', {}, w.name), h('span', { class: 'cell-sub' }, cap(w.role)))),
         h('div', { class: 'ws-card-meta' }, pill(planTitle(w.plan), planKind(w.plan)), pill(w.plan.seats_used + ' of ' + w.plan.seat_limit + ' seats')))))
       : card({ body: empty('workspace', 'Create your first workspace', 'A workspace holds your connections, gateways, members and rules. Free for 30 days for up to 10 members; after that, US$5 a month for every 10 members.', btn('New workspace', { ic: 'plus', onclick: newWorkspaceDialog })) });
@@ -666,7 +698,7 @@
   function personCell(m) {
     const name = m.name || m.email || 'Member ' + m.id;
     const sub = m.email || (m.you ? name : '');
-    return h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(name)),
+    return h('span', { class: 'who' }, mark(m.email || name),
       h('span', {}, h('span', { class: 'cell-main' }, m.you ? 'You' : name), sub ? h('span', { class: 'cell-sub' }, sub) : null));
   }
 
@@ -929,7 +961,7 @@
       h('div', {}, h('span', { class: 'cell-main' }, c.name), h('span', { class: 'cell-sub mono' }, c.endpoint_url)),
       pill(c.scope === 'workspace' ? 'Workspace' : 'Personal', c.scope === 'workspace' ? 'accent' : ''),
       connStatus(c),
-      h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(d.memberName(c.owner_id))), d.memberName(c.owner_id)),
+      h('span', { class: 'who' }, d.memberMark(c.owner_id), d.memberName(c.owner_id)),
       canManageConn(c) ? btn(c.status === 'reconnect_required' ? 'Sign in again' : c.status === 'ready' ? 'Replace credential' : 'Set credential',
         { kind: c.status === 'ready' ? 'secondary' : '', size: 'sm', ic: 'lock', onclick: () => credentialDialog(c) }) : null,
     ]);
@@ -1194,7 +1226,7 @@
   function subject(g) {
     const d = S.d;
     return g.principal_id
-      ? h('span', { class: 'who' }, h('span', { class: 'avatar' }, initial(d.memberName(g.principal_id))), d.memberName(g.principal_id))
+      ? h('span', { class: 'who' }, d.memberMark(g.principal_id), d.memberName(g.principal_id))
       : h('span', { class: 'who' }, h('span', { class: 'avatar sq' }, icon('users')), 'Group: ' + d.groupName(g.group_id));
   }
   function ruleText(g) {
@@ -1481,8 +1513,8 @@
       pageHead('Usage', 'Calls through your gateways. Estimated tokens measure MCP payload size (bytes ÷ 4), not a model provider’s bill.', [period]),
       h('div', { class: 'stat-grid' },
         stat('activity', 'indigo', 'Calls', fmtNum(total), 'last ' + d.days + ' days'),
-        stat('ok', 'violet', 'Succeeded', fmtNum(sum((u) => u.state === 'succeeded')), total ? Math.round((100 * sum((u) => u.state === 'succeeded')) / total) + '% of calls' : '—'),
-        stat('alert', 'pink', 'Denied or failed', fmtNum(sum((u) => u.state === 'denied' || u.state === 'failed')), 'denied by a rule, or the server failed'),
+        stat('ok', 'ok', 'Succeeded', fmtNum(sum((u) => u.state === 'succeeded')), total ? Math.round((100 * sum((u) => u.state === 'succeeded')) / total) + '% of calls' : '—'),
+        stat('alert', 'bad', 'Denied or failed', fmtNum(sum((u) => u.state === 'denied' || u.state === 'failed')), 'denied by a rule, or the server failed'),
         stat('chart', 'orange', 'Est. tokens', fmtNum(rows.reduce((n, u) => n + u.est_tokens, 0)), 'MCP payload, not a bill')),
       card({
         title: 'By day, member and tool',

@@ -1,34 +1,30 @@
 {{define "content"}}{{$t := .Tool}}{{$tab := .Tab}}
 <article class="pkg">
   <header class="pkg-head">
-    <div class="pkg-title-row">
-      <h1 class="pkg-name">{{$t.DisplayName}}</h1>
-      {{if $t.Version}}<span class="pkg-version">v{{$t.Version}}</span>{{end}}
-    </div>
-    <div class="pkg-meta">
-      <code class="pkg-id">{{$t.Name}}</code>
-      <span aria-hidden="true">·</span>
-      {{if $t.VerifiedAt}}<span>Checked {{ago $t.VerifiedAt}}</span>{{if stale $t.VerifiedAt}} <span class="tag warn-tag" title="Not re-checked recently; results may be out of date">stale</span>{{end}}{{else}}<span>Checks in progress</span>{{end}}
-      {{if $t.PublishedAt}}<span aria-hidden="true">·</span><span>Published {{ago $t.PublishedAt}}</span>{{end}}
-    </div>
+    <p class="crumb"><a href="/search">Servers</a>{{with $t.Categories}} / <a href="/search?category={{index . 0}}">{{catLabel (index . 0)}}</a>{{end}}</p>
+    <h1 class="title sm pkg-name">{{$t.DisplayName}}</h1>
+    <p class="head-meta">
+      {{- if ne $t.DisplayName $t.Name}}<span><code class="pkg-id">{{$t.Name}}</code></span>{{end}}
+      {{- if $t.Version}}<span>v{{$t.Version}}</span>{{end}}
+      {{- if $t.PublishedAt}}<span>published {{ago $t.PublishedAt}}</span>{{end}}
+      {{- if $t.Health}}{{with $t.Health.License}}<span>{{license .}}</span>{{end}}{{end}}
+      {{- if eq $t.Status "unmaintained"}}<span class="warn-text">Archived / inactive</span>{{end}}
+      {{- if eq $t.Status "deprecated"}}<span class="warn-text">Deprecated</span>{{end -}}
+    </p>
     {{with $t.Summary}}<p class="pkg-summary">{{.}}</p>{{end}}
-    <div class="chips">
-      <a class="chip grade {{gradeClass $t.Grade}}" href="?tab=health" title="Trust score (see Health &amp; security)">
-        {{if $t.Grade}}<b>{{$t.Grade}}</b> {{deref $t.ScoreTotal}}/100{{else}}Not scored yet{{end}}</a>
-      <a class="chip smoke smoke-{{smokeClass $t.SmokeStatus}}" href="?tab=health"><span class="dot" aria-hidden="true"></span>{{smokeLabel $t.SmokeStatus}}</a>
-      {{if eq $t.Status "unmaintained"}}<span class="chip warn">Archived / inactive</span>{{end}}
-      {{if eq $t.Status "deprecated"}}<span class="chip warn">Deprecated</span>{{end}}
-      {{if $t.Health}}{{with $t.Health.License}}<span class="chip">{{license .}}</span>{{end}}{{end}}
-      {{range $t.Categories}}<a class="chip cat" href="/search?category={{.}}">{{catLabel .}}</a>{{end}}
+    <div class="verdict">
+      <a href="?tab=health" title="Trust score (see Health &amp; security)">{{if $t.Grade}}<b>{{deref $t.ScoreTotal}}</b><span class="faint">/100 &middot; grade {{$t.Grade}}</span>{{else}}<span class="faint">Not scored yet</span>{{end}}</a>
+      <a class="st {{smokeClass $t.SmokeStatus}}" href="?tab=health">{{smokeLabel $t.SmokeStatus}}{{if $t.Smoke}}{{if eq $t.Smoke.Status "works"}}{{with $t.Smoke.Tools}} &middot; {{len .}} tool{{if ne (len .) 1}}s{{end}}{{end}}{{end}}{{end}}</a>
+      <span class="faint">{{if $t.VerifiedAt}}Checked {{ago $t.VerifiedAt}}{{if stale $t.VerifiedAt}} <span class="tag warn-tag" title="Not re-checked recently; results may be out of date">stale</span>{{end}}{{else}}Checks in progress{{end}}</span>
     </div>
   </header>
 
   <nav class="tabs" aria-label="Sections">
     <a href="?tab=readme"{{if eq $tab "readme"}} class="active" aria-current="page"{{end}}>Readme</a>
-    <a href="?tab=tools"{{if eq $tab "tools"}} class="active" aria-current="page"{{end}}>Tools{{if $t.Smoke}} <span class="count">{{len $t.Smoke.Tools}}</span>{{end}}</a>
+    <a href="?tab=tools"{{if eq $tab "tools"}} class="active" aria-current="page"{{end}}>Tools{{if $t.Smoke}}<small>{{len $t.Smoke.Tools}}</small>{{end}}</a>
     <a href="?tab=install"{{if eq $tab "install"}} class="active" aria-current="page"{{end}}>Install</a>
     <a href="?tab=health"{{if eq $tab "health"}} class="active" aria-current="page"{{end}}>Health &amp; security</a>
-    {{if .Benchmarks}}<a href="?tab=benchmarks"{{if eq $tab "benchmarks"}} class="active" aria-current="page"{{end}}>Benchmarks <span class="count">{{len .Benchmarks}}</span></a>{{end}}
+    {{if .Benchmarks}}<a href="?tab=benchmarks"{{if eq $tab "benchmarks"}} class="active" aria-current="page"{{end}}>Benchmarks<small>{{len .Benchmarks}}</small></a>{{end}}
   </nav>
 
   <div class="pkg-grid">
@@ -43,7 +39,7 @@
     {{else if eq $tab "tools"}}
       {{if and $t.Smoke $t.Smoke.Tools}}
         <p class="lede">These tools were reported by the server itself during our smoke test (<code>tools/list</code>), not copied from the README.</p>
-        <div class="tool-list">
+        <div class="tool-items">
         {{range $t.Smoke.Tools}}
           <section class="tool-item" id="tool-{{.Name}}">
             <h3><code>{{.Name}}</code>{{with .Title}} <span class="muted">{{.}}</span>{{end}}</h3>
@@ -106,7 +102,7 @@
       {{if $t.Smoke}}{{$sm := $t.Smoke}}
       <h2>Smoke test</h2>
       <dl class="kv">
-        <dt>Result</dt><dd><span class="chip smoke smoke-{{smokeClass $sm.Status}}"><span class="dot"></span>{{smokeLabel $sm.Status}}</span>{{with $sm.SkipReason}} <span class="muted">{{.}}</span>{{end}}</dd>
+        <dt>Result</dt><dd><span class="st {{smokeClass $sm.Status}}">{{smokeLabel $sm.Status}}</span>{{with $sm.SkipReason}} <span class="muted">{{.}}</span>{{end}}</dd>
         {{with $sm.Command}}<dt>Started with</dt><dd><code>{{.}}</code></dd>{{end}}
         {{with $sm.Sandbox}}<dt>Sandbox</dt><dd>{{.}}{{if hasPrefix . "docker"}} (isolated container, no network while running){{else}} (development mode: not isolated){{end}}</dd>{{end}}
         {{with $sm.ServerName}}<dt>Server</dt><dd>{{.}} {{$sm.ServerVersion}}</dd>{{end}}
@@ -172,7 +168,7 @@
     </section>
 
     <aside class="pkg-side">
-      <div class="side-block install-box">
+      <section class="side-block install-box">
         <h3>Install</h3>
         {{with .Method}}
         <div class="ctabs" data-tabs>
@@ -182,30 +178,29 @@
           </div>{{end}}
         </div>
         {{if $t.Install}}{{with $t.Install.Env}}<p class="muted small">Needs: {{range $i, $e := .}}{{if $i}}, {{end}}<code>{{$e.Name}}</code>{{end}}. <a href="?tab=install">Details</a></p>{{end}}{{end}}
-        {{else}}<p class="muted">Install steps appear after checks finish.</p>{{end}}
-        <a class="agent-link" href="/tool/{{$t.Slug}}/install.md">install.md for AI agents →</a>
-      </div>
+        {{else}}<p class="muted small">Install steps appear after checks finish.</p>{{end}}
+        <a class="agent-link" href="/tool/{{$t.Slug}}/install.md">install.md for AI agents &rarr;</a>
+      </section>
 
-      <div class="side-block">
+      <section class="side-block">
         <h3>Trust score</h3>
         {{if $t.Score}}
-        <div class="mini-score"><span class="g {{gradeClass $t.Score.Grade}}">{{$t.Score.Grade}}</span><span><b>{{$t.Score.Total}}</b>/100</span></div>
-        {{if $t.VerifiedAt}}<p class="fineprint">Checked {{ago $t.VerifiedAt}}{{if stale $t.VerifiedAt}} · <span class="tag warn-tag">stale</span>{{end}}</p>{{end}}
-        <div class="mini-bars">
-          <div><span>Maintenance</span><b class="t"><i style="width: {{pct $t.Score.Maintenance}}%"></i></b></div>
-          <div><span>Security</span><b class="t"><i style="width: {{pct $t.Score.Security}}%"></i></b></div>
-          <div><span>Works</span><b class="t"><i style="width: {{pct $t.Score.Works}}%"></i></b></div>
-          <div><span>Community</span><b class="t"><i style="width: {{pct $t.Score.Community}}%"></i></b></div>
-        </div>
+        <div class="big-score">{{$t.Score.Total}}<small>out of 100, grade {{$t.Score.Grade}}</small></div>
+        <dl class="score-rows">
+          <div><dt>Maintenance</dt><dd>{{$t.Score.Maintenance}}</dd></div>
+          <div><dt>Security</dt><dd>{{$t.Score.Security}}</dd></div>
+          <div><dt>Works</dt><dd>{{$t.Score.Works}}</dd></div>
+          <div><dt>Community</dt><dd>{{$t.Score.Community}}</dd></div>
+        </dl>
         <a href="?tab=health" class="small">Why this score?</a>
-        {{else}}<p class="muted">Checks pending.</p>{{end}}
-      </div>
+        {{else}}<p class="muted small">Checks pending.</p>{{end}}
+      </section>
 
       {{if $t.Security}}{{with $t.Security.Capabilities}}
-      <div class="side-block"><h3>Can</h3><ul class="caps">{{range .}}<li>{{capLabel .}}</li>{{end}}</ul></div>
+      <section class="side-block"><h3>Can</h3><ul class="caps">{{range .}}<li>{{capLabel .}}</li>{{end}}</ul></section>
       {{end}}{{end}}
 
-      <div class="side-block">
+      <section class="side-block">
         <dl class="facts">
           {{with $t.RepoURL}}<dt>Repository</dt><dd><a href="{{.}}" rel="nofollow noopener">{{short .}}</a></dd>{{end}}
           {{with $t.WebsiteURL}}<dt>Homepage</dt><dd><a href="{{.}}" rel="nofollow noopener">{{truncate . 40}}</a></dd>{{end}}
@@ -218,13 +213,13 @@
           {{if $t.Smoke}}{{with $t.Smoke.ProtocolVersion}}<dt>MCP protocol</dt><dd>{{.}}</dd>{{end}}{{end}}
           <dt>Listed from</dt><dd>{{range $k, $v := $t.Sources}}<span class="tag">{{$k}}</span> {{end}}</dd>
         </dl>
-      </div>
+      </section>
 
-      <div class="side-block">
+      <section class="side-block">
         <h3>README badge</h3>
-        <img src="/badge/{{$t.Slug}}.svg" alt="{{.Site}} badge" height="20">
+        <img class="badge-img" src="/badge/{{$t.Slug}}.svg" alt="{{.Site}} badge" height="20">
         <div class="code small"><pre><code>[![{{.Site}}]({{.SiteURL}}/badge/{{$t.Slug}}.svg)]({{.SiteURL}}/tool/{{$t.Slug}})</code></pre><button type="button" class="copy" data-copy>Copy</button></div>
-      </div>
+      </section>
     </aside>
   </div>
 </article>
