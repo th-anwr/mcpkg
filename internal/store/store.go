@@ -607,7 +607,9 @@ type Stats struct {
 	InstallFailed int // the install_failed part of Broken
 	Blocked       int // every blocked entry (blocked entries are hidden)
 	Unmaintained  int // every unmaintained entry
-	Pending       int
+	Pending       int // listed entries whose checks haven't all finished (verified_at IS NULL)
+	CantRun       int // listed entries the sandbox can't start (smoke_status 'skipped'), such as source-only repos
+	Waiting       int // listed entries still queued for a sandbox start (smoke_status 'pending')
 	BySource      map[string]int
 }
 
@@ -634,8 +636,11 @@ func (s *Store) Counts(ctx context.Context) (Stats, error) {
 		count(*) FILTER (WHERE visibility='listed' AND smoke_status='install_failed'),
 		count(*) FILTER (WHERE status='blocked'),
 		count(*) FILTER (WHERE status='unmaintained'),
-		count(*) FILTER (WHERE visibility='listed' AND verified_at IS NULL)
-		FROM tools`).Scan(&st.Total, &st.Listed, &st.Verified, &st.Works, &st.NeedsKey, &st.Broken, &st.InstallFailed, &st.Blocked, &st.Unmaintained, &st.Pending)
+		count(*) FILTER (WHERE visibility='listed' AND verified_at IS NULL),
+		count(*) FILTER (WHERE visibility='listed' AND smoke_status='skipped'),
+		count(*) FILTER (WHERE visibility='listed' AND smoke_status='pending')
+		FROM tools`).Scan(&st.Total, &st.Listed, &st.Verified, &st.Works, &st.NeedsKey, &st.Broken, &st.InstallFailed, &st.Blocked, &st.Unmaintained, &st.Pending,
+		&st.CantRun, &st.Waiting)
 	if err != nil {
 		s.warn("stats", err)
 	}
