@@ -1631,8 +1631,10 @@
     }
     let token = fromHash;
     try { token = token || sessionStorage.getItem('mcpkg-invite') || ''; } catch (e) { /* ignore */ }
+    // replaceChildren writes anything that is not a node as text, so spread
+    // the actions and leave out a missing subtitle rather than passing null.
     const view = (title, sub, ...rest) => app.replaceChildren(h('span', { class: 'auth-mark', 'aria-hidden': 'true' }, '{}'),
-      h('h1', {}, title), sub ? h('p', { class: 'auth-sub' }, sub) : null, rest);
+      h('h1', {}, title), ...(sub ? [h('p', { class: 'auth-sub' }, sub)] : []), ...rest);
     if (!token) {
       view('This invite link is incomplete', 'Ask the person who invited you for a new link.', h('a', { class: 'btn secondary lg block', href: '/console' }, 'Go to your dashboard'));
       return;
