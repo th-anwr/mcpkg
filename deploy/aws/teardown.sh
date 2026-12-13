@@ -9,6 +9,9 @@ set -euo pipefail
 
 WHAT="${1:?usage: teardown.sh workers|all}"
 
+# Stop now if the AWS sign-in has expired, before any lookup.
+require_aws_session
+
 ids_for() { # ids_for <Name tag>
   aws_ ec2 describe-instances \
     --filters "Name=tag:app,Values=mcpkg" "Name=tag:Name,Values=$1" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
