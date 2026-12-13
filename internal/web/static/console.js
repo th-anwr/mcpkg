@@ -426,6 +426,12 @@
         await renderShared();
         return;
       }
+      if (r.ws === 'account') {
+        S.id = '';
+        S.d = null;
+        renderAccount();
+        return;
+      }
       if (!r.ws || r.ws === 'all') {
         if (!r.ws && !S.me.workspaces.length && S.invites.length) {
           location.replace('#shared');
@@ -495,8 +501,9 @@
     const a = S.me.account;
     const out = h('form', { method: 'post', action: '/signout' },
       h('button', { type: 'submit', class: 'icon-btn', 'aria-label': 'Sign out', title: 'Sign out' }, icon('logout')));
-    return h('div', { class: 'sb-account' }, mark(a.email || a.name),
-      h('div', { class: 'who-meta' }, h('b', {}, a.name || a.email || 'You'), h('span', {}, a.email || providerName(a.provider))), out);
+    return h('div', { class: 'sb-account' },
+      h('a', { class: 'sb-account-link', href: '#account', title: 'Account settings' }, mark(a.email || a.name),
+        h('div', { class: 'who-meta' }, h('b', {}, a.name || a.email || 'You'), h('span', {}, a.email || providerName(a.provider)))), out);
   }
 
   function renderSidebar(page) {
@@ -546,8 +553,9 @@
 
   function renderSidebarLite(page) {
     const nav = h('nav', { class: 'sb-nav', 'aria-label': 'Workspaces' },
-      h('a', { class: 'nav-link', href: '#all', 'aria-current': page === 'shared' ? null : 'page' }, icon('workspace'), h('span', {}, 'All workspaces')),
-      sharedLink(page === 'shared'));
+      h('a', { class: 'nav-link', href: '#all', 'aria-current': page ? null : 'page' }, icon('workspace'), h('span', {}, 'All workspaces')),
+      sharedLink(page === 'shared'),
+      h('a', { class: 'nav-link', href: '#account', 'aria-current': page === 'account' ? 'page' : null }, icon('settings'), h('span', {}, 'Account settings')));
     sidebar().replaceChildren(nav, h('div', { class: 'sb-bottom' }, accountBlock()));
   }
 
@@ -1678,6 +1686,35 @@
       }));
   }
 
+  /* ---------- Account settings ---------- */
+
+  // renderAccount is the account-level settings page: who you are signed in
+  // as, and the AI clients you connected to the catalogue (N3). The server
+  // writes that list into the page as plain forms (template
+  // #catalogue-connections), so Disconnect posts one and comes back here.
+  function renderAccount() {
+    renderSidebarLite('account');
+    document.title = 'Account settings · ' + SITE;
+    const a = S.me.account;
+    const tpl = document.getElementById('catalogue-connections');
+    const out = h('form', { method: 'post', action: '/signout' }, btn('Sign out', { type: 'submit', kind: 'secondary', size: 'sm', ic: 'logout' }));
+    main().replaceChildren(h('div', { class: 'app-inner' }, inviteBanner(), stack(
+      pageHead('Account settings', 'Your sign-in, and the AI clients you connected to the ' + SITE + ' catalogue.'),
+      card({
+        title: 'Profile', actions: [out],
+        body: cardBody(h('dl', { class: 'kv-rows' },
+          kvRow('Name', h('span', {}, a.name || '—')),
+          kvRow('Email', a.email ? h('span', {}, a.email) : muted('Not shared, or not verified')),
+          kvRow('Signed in with', h('span', {}, providerName(a.provider))))),
+      }),
+      card({
+        title: 'Catalogue connections',
+        desc: 'AI clients that search the catalogue as you, at ' + location.origin + '/mcp/catalogue. Disconnect one to sign it out at once.',
+        body: cardBody(tpl ? tpl.content.cloneNode(true) : muted('Reload the page to see them.')),
+      }),
+      h('p', { class: 'field-hint' }, 'What we keep and why: ', h('a', { href: '/privacy' }, 'privacy policy'), '.'))));
+  }
+
   /* ---------- Shared with me (ADR-0007) ---------- */
 
   // renderShared is the account-level page for gateways other people shared
@@ -1833,6 +1870,9 @@
 
   if (app.dataset.page === 'invite') acceptInvite();
   else {
+    // /account is this page opened at the account settings (old links and
+    // sign-in's next=/account land there); keep one address for the page.
+    if (location.pathname === '/account') history.replaceState(null, '', '/console#account');
     oauthOutcome();
     window.addEventListener('hashchange', route);
     route();

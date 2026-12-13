@@ -47,9 +47,12 @@ func (s *Server) signin(w http.ResponseWriter, r *http.Request) {
 	default:
 		d.Error = "Sign-in didn't complete. Please try again."
 	}
-	s.render(w, "signin", d)
+	s.render(w, r, "signin", d)
 }
 
+// account is the dashboard opened at its account settings page: console.js
+// sees the /account path and shows that page. Old links and sign-in's
+// next=/account land there.
 func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 	if s.Auth == nil {
 		http.NotFound(w, r)
@@ -61,22 +64,16 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/signin?next=/account", http.StatusFound)
 		return
 	}
-	d := s.base("Your account", "")
-	d.Nav, d.Account = "account", &a
-	if s.Store != nil {
-		conns, err := mcpauth.CatalogueConnections(r.Context(), s.Store.DB, a.ID)
-		if err != nil {
-			s.Log.Error("list catalogue connections", "err", err)
-			d.Error = "Your catalogue connections couldn't be loaded. Please try again."
-		}
-		d.Catalogue = conns
+	if s.Console == nil {
+		http.NotFound(w, r)
+		return
 	}
-	s.render(w, "account", d)
+	s.renderConsole(w, r, a, "Account settings")
 }
 
 // accountCatalogueRevoke revokes one of the signed-in account's catalogue
-// connections (N3), then shows the account page again. A connection that
-// isn't the account's own is left alone.
+// connections (N3), then shows the account settings page again. A
+// connection that isn't the account's own is left alone.
 func (s *Server) accountCatalogueRevoke(w http.ResponseWriter, r *http.Request) {
 	if s.Auth == nil || s.Store == nil {
 		http.NotFound(w, r)
@@ -122,7 +119,7 @@ func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) privacy(w http.ResponseWriter, r *http.Request) {
 	d := s.base("Privacy", "What "+s.Cfg.SiteName+" collects and why.")
 	d.Contact = s.Cfg.ContactEmail
-	s.render(w, "privacy", d)
+	s.render(w, r, "privacy", d)
 }
 
 // consolePage is the workspace dashboard; console.js drives it through
@@ -133,13 +130,30 @@ func (s *Server) consolePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if _, ok := s.Auth.Current(r); !ok {
+	a, ok := s.Auth.Current(r)
+	if !ok {
 		http.Redirect(w, r, "/signin?next=/console", http.StatusFound)
 		return
 	}
-	d := s.base("Dashboard", "")
+	s.renderConsole(w, r, a, "Dashboard")
+}
+
+// renderConsole writes the dashboard page. It carries the account's
+// catalogue connections (N3) as plain forms that revoke one, which the
+// account settings page shows; posting one comes back to /account.
+func (s *Server) renderConsole(w http.ResponseWriter, r *http.Request, a authn.Account, title string) {
+	d := s.base(title, "")
 	d.Nav = "console" // the layout drops the footer and widens the top bar
-	s.render(w, "console", d)
+	d.Account = &a
+	if s.Store != nil {
+		conns, err := mcpauth.CatalogueConnections(r.Context(), s.Store.DB, a.ID)
+		if err != nil {
+			s.Log.Error("list catalogue connections", "err", err)
+			d.Error = "Your catalogue connections couldn't be loaded. Reload the page to try again."
+		}
+		d.Catalogue = conns
+	}
+	s.render(w, r, "console", d)
 }
 
 // invitePage accepts /invite#token. The token stays in the fragment, which
@@ -152,7 +166,7 @@ func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	d := s.base("Invitation", "")
-	s.render(w, "invite", d)
+	s.render(w, r, "invite", d)
 }
 
 // renderConsent shows the OAuth approval page (or why the app can't connect).
@@ -165,5 +179,5 @@ func (s *Server) renderConsent(w http.ResponseWriter, r *http.Request, c mcpauth
 	if c.Error != "" {
 		d.Status = http.StatusBadRequest
 	}
-	s.render(w, "oauth", d)
+	s.render(w, r, "oauth", d)
 }
