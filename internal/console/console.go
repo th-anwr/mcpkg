@@ -72,6 +72,7 @@ func New(db *sql.DB, auth *authn.Service, siteURL string, log *slog.Logger) *API
 	a.accessRoutes()
 	a.callRoutes()
 	a.sharingRoutes()
+	a.toolPickerRoutes()
 	a.upstreamRoutes()
 	a.dispatchRoutes()
 	return a

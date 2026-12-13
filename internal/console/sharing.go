@@ -47,6 +47,12 @@ type ToolInfo struct {
 	Description string `json:"description,omitempty"`
 	ReadOnly    bool   `json:"read_only"`
 	Destructive bool   `json:"destructive"` // only when the server says so
+	// A picker shows these when an admin opens a tool's details: the
+	// description in full when Description was cut, and the input schema,
+	// left out (SchemaOmitted) when it is too large to show.
+	FullDescription string          `json:"full_description,omitempty"`
+	InputSchema     json.RawMessage `json:"input_schema,omitempty"`
+	SchemaOmitted   bool            `json:"schema_omitted,omitempty"`
 }
 
 // shareTool is one entry of a share: one tool on a connection, or every tool
