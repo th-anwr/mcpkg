@@ -766,10 +766,12 @@ fieldset.choice-list legend { padding: 0; margin-bottom: 8px; }
 .cat-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .cat-hit-name { font-weight: 600; font-size: 14px; }
 .cat-hit-sub { color: var(--text-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cat-hit-url { font: 12px/1.45 var(--mono); color: var(--text-3); background: none; padding: 0; overflow-wrap: anywhere; }
+.cat-hit-url { font: 12px/1.45 var(--mono); color: var(--text-3); background: none; border: 0; padding: 0; overflow-wrap: anywhere; }
 .cat-hit-url mark, .url-vars mark { background: var(--key-soft); color: var(--key-text); border-radius: 3px; padding: 0 2px; }
 .pick-note { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 14px; }
-.pick-note .field-hint { margin: 0; }
+.pick-note .field-hint { margin: 0; flex: 1 1 260px; }
+.pick-note .link { flex: none; }
+.cat-search .link, .pick-note .link { text-decoration: underline; text-underline-offset: 2px; }
 .var-chip { font: 12px/1.4 var(--mono); padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); color: var(--key-text); cursor: pointer; }
 .var-chip:hover { border-color: var(--key); }
 .gw-mini { display: grid; gap: 8px; justify-items: start; }
