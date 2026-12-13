@@ -1038,9 +1038,11 @@
       while (cps.length && new TextEncoder().encode(cps.join('')).length > 60) cps.pop();
       return cps.join('');
     };
+    let hint = null; // the credential the catalogue lists for the picked server
     const pick = (r, remote) => {
       name.value = suggestedName(r);
       url.value = remote.url;
+      hint = catalogueCredential(remote);
       const heads = (remote.headers || []).map((x) => x.name).filter(Boolean);
       source.replaceChildren('From the catalogue: ', h('a', { href: r.pageUrl, target: '_blank', rel: 'noopener' }, r.title || r.name), '. ',
         heads.length ? 'It expects ' + heads.join(', ') + ': set that as its credential next. ' : '', 'You can change both fields.');
@@ -1087,6 +1089,7 @@
     custom.addEventListener('click', () => {
       name.value = '';
       url.value = '';
+      hint = null;
       source.replaceChildren('A server the catalogue doesn’t list, such as a private one.');
       showFields(true);
       checkVars();
@@ -1107,7 +1110,7 @@
         const c = await api('POST', d.base + '/connections', { name: v.name.trim(), endpoint_url: v.endpoint_url.trim(), scope: v.scope });
         await refresh(v.scope === 'workspace' ? c.name + ' was added to the gateway.' : 'Server added.');
         const conn = S.d.conns[c.id];
-        if (conn) setTimeout(() => credentialDialog(conn, true), 0);
+        if (conn) setTimeout(() => credentialDialog(conn, true, hint), 0);
       },
     });
     submit = ui.form.querySelector('.modal-foot button[type=submit]');
@@ -1228,16 +1231,41 @@
     onClosed(ui, () => { if (!created) pendingAdd = null; });
   }
 
+  // The header names the API takes for a credential (internal/console).
+  const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+  const RESERVED_HEADERS = /^(host|content-length|content-type|transfer-encoding|connection|cookie|upgrade|te|trailer|accept|mcp-session-id|mcp-protocol-version)$/i;
+
+  // catalogueCredential reads the credential a catalogue remote lists: one
+  // of its headers, a secret or required one first, else one named like a
+  // credential. Authorization with a Bearer value (or none) is a bearer
+  // token; any other header is a custom header. null when none fits.
+  function catalogueCredential(remote) {
+    const hs = (remote.headers || []).filter((x) => x && HEADER_NAME.test(x.name || '') && !RESERVED_HEADERS.test(x.name));
+    const x = hs.find((y) => y.isSecret) || hs.find((y) => y.isRequired) || hs.find((y) => /auth|key|token|secret|pass|cred/i.test(y.name));
+    if (!x) return null;
+    const value = String(x.value || '').trim();
+    const bearer = /^authorization$/i.test(x.name) && (!value || /^bearer\s/i.test(value));
+    return { kind: bearer ? 'bearer' : 'header', header: x.name, value, about: String(x.description || '').trim().slice(0, 200), required: !!(x.isSecret || x.isRequired) };
+  }
+
   // credentialDialog sets how the gateway signs in to a server: OAuth
   // (ADR-0008), a bearer token, a custom header, or nothing. It asks the
-  // server first and picks the likely choice.
-  function credentialDialog(c, fresh) {
+  // server first and picks the likely choice. hint, for a server just added
+  // from the catalogue, is what its entry lists (catalogueCredential): that
+  // is picked first, and only OAuth, or a server that answers without a
+  // credential when the header isn't required, replaces it.
+  function credentialDialog(c, fresh, hint) {
     const base = S.d.base + '/connections/' + c.id;
     const oauthNow = c.credential === 'oauth' || c.status === 'reconnect_required';
     const kind = select('kind', [['oauth', 'Sign in with OAuth'], ['bearer', 'Bearer token'], ['header', 'Custom header'], ['none', 'No credential needed']],
-      { value: oauthNow ? 'oauth' : 'bearer' });
+      { value: oauthNow ? 'oauth' : hint ? hint.kind : 'bearer' });
     const header = input('header_name', { placeholder: 'e.g. X-API-Key', maxlength: '100', spellcheck: 'false' });
+    if (hint && hint.kind === 'header') header.value = hint.header;
     const headerField = field('Header name', header);
+    // The value's shape is worth showing when it's more than a {placeholder},
+    // such as "Token {key}": the whole value goes in the secret.
+    const shape = hint && hint.value && !/^\{[^{}]*\}$/.test(hint.value) ? ' as ' + hint.value : '';
+    const fromCatalogue = hint ? h('p', { class: 'field-hint' }, 'Its catalogue entry lists ' + hint.header + shape + '.' + (hint.about ? ' ' + hint.about : '')) : null;
     const secret = input('value', { type: 'password', autocomplete: 'new-password', placeholder: 'Paste the token or key', spellcheck: 'false' });
     const secretField = field('Secret', secret, { hint: 'Sealed at once with a key only the gateway holds. Nobody can read it back, including you.' });
     const probe = h('span', {}, 'Checking how ' + c.name + ' signs in…');
@@ -1273,7 +1301,7 @@
         : c.status === 'reconnect_required' ? 'mcpkg’s sign-in to ' + c.name + ' has ended. Sign in again to use it.'
           : c.credential === 'oauth' ? 'mcpkg is signed in with OAuth. Signing in again, or saving another credential, replaces it.'
             : 'Saving replaces the credential stored now.',
-      body: h('div', { class: 'form-grid' }, field('Type', kind, { hint: probe }), clientBox, headerField, secretField),
+      body: h('div', { class: 'form-grid' }, field('Type', kind, { hint: probe }), fromCatalogue, clientBox, headerField, secretField),
       submit: 'Save credential',
       onSubmit: async (v) => {
         if (v.kind === 'oauth') {
@@ -1293,11 +1321,14 @@
     });
     submit = ui.form.querySelector('button[type=submit]');
     sync();
+    if (hint) secret.focus(); // the type and header are filled in: the secret is what's left
     api('GET', base + '/oauth').then((p) => {
       if (p.oauth) {
         probe.textContent = c.name + ' signs in with OAuth at ' + p.issuer + '. You’ll approve access there, then come back here.';
         if (p.registration === 'manual' && !p.has_client) showClient(p.redirect_uri, p.issuer);
         if (!touched) kind.value = 'oauth';
+      } else if (p.no_credential && hint && hint.required && !touched) {
+        probe.textContent = c.name + ' answered without a credential, but its catalogue entry says ' + hint.header + ' is needed, so that stays picked.';
       } else if (p.no_credential) {
         probe.textContent = c.name + ' answers without a credential, so it needs no sign-in.';
         if (!touched) kind.value = 'none';
