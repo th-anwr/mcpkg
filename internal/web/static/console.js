@@ -1020,8 +1020,18 @@
       fields.hidden = !on;
       if (submit) submit.disabled = !on;
     };
+    // suggestedName is the catalogue title, or the telling part of the
+    // server's name (com.deepwiki/mcp gives deepwiki), cut to the 60 bytes
+    // the API allows.
+    const suggestedName = (r) => {
+      const [ns, last] = String(r.name || '').split('/');
+      const s = r.title || (last && !/^(mcp|server|mcp-server|remote)$/i.test(last) ? last : ns.split('.').pop()) || '';
+      const cps = Array.from(s.trim());
+      while (cps.length && new TextEncoder().encode(cps.join('')).length > 60) cps.pop();
+      return cps.join('');
+    };
     const pick = (r, remote) => {
-      name.value = (r.title || String(r.name || '').split('/').pop() || '').slice(0, 60);
+      name.value = suggestedName(r);
       url.value = remote.url;
       const heads = (remote.headers || []).map((x) => x.name).filter(Boolean);
       source.replaceChildren('From the catalogue: ', h('a', { href: r.pageUrl, target: '_blank', rel: 'noopener' }, r.title || r.name), '. ',
