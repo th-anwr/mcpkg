@@ -495,6 +495,7 @@ type SearchParams struct {
 	Category    string
 	MinGrade    string
 	SmokeStatus string
+	Remote      string // only tools with a remote of this transport: streamable-http or sse
 	Sort        string // relevance | score | stars | recent
 	Limit       int
 	Offset      int
@@ -526,6 +527,9 @@ func (s *Store) Search(ctx context.Context, p SearchParams) ([]*model.Tool, int,
 	}
 	if p.SmokeStatus != "" {
 		where = append(where, fmt.Sprintf("smoke_status = %s", arg(p.SmokeStatus)))
+	}
+	if p.Remote != "" {
+		where = append(where, fmt.Sprintf("remotes @> jsonb_build_array(jsonb_build_object('type', %s::text))", arg(p.Remote)))
 	}
 	if g := strings.ToUpper(p.MinGrade); g != "" {
 		grades := map[string][]string{"A": {"A"}, "B": {"A", "B"}, "C": {"A", "B", "C"}, "D": {"A", "B", "C", "D"}}

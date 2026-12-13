@@ -5,7 +5,7 @@
 
   <h2>1. Search</h2>
   <div class="code"><pre><code>GET {{.SiteURL}}/api/search?q=youtube+transcripts&amp;status=works&amp;grade=B</code></pre><button type="button" class="copy" data-copy>Copy</button></div>
-  <p>Returns ranked results with trust score, smoke status, tools, and links. Filters: <code>category</code>, <code>status</code> (works, needs_credentials), <code>grade</code> (minimum A–D), <code>sort</code> (score, stars, recent).</p>
+  <p>Returns ranked results with trust score, smoke status, tools, and links. Filters: <code>category</code>, <code>status</code> (works, needs_credentials), <code>grade</code> (minimum A–D), <code>sort</code> (score, stars, recent), <code>remote</code> (streamable-http or sse: only servers you reach at a URL over that transport).</p>
 
   <h2>2. Read the install recipe</h2>
   <div class="code"><pre><code>GET {{.SiteURL}}/tool/&lt;slug&gt;/install.md

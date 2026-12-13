@@ -92,6 +92,10 @@ func nullID(id int64) any {
 func validEndpoint(s string) string {
 	u, err := url.Parse(s)
 	switch {
+	case strings.ContainsAny(s, "{}"):
+		// Catalogue URLs such as https://{tenant}.example.com/mcp name a
+		// value the person fills in.
+		return "replace the {placeholders} in the endpoint with your own values"
 	case err != nil || len(s) > 2048 || u.Host == "" || u.User != nil:
 		return "the endpoint must be a valid URL"
 	case u.Scheme != "https":

@@ -756,6 +756,22 @@ fieldset.choice-list legend { padding: 0; margin-bottom: 8px; }
 .connect-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .connect-grid b { font-size: 13.5px; font-weight: 600; }
 .connect-grid p { margin-top: 2px; }
+/* Add-server dialog: a catalogue search first, then the form it fills in.
+   A {placeholder} in a URL is marked in the amber of "needs a value". */
+.cat-search { display: grid; gap: 10px; }
+.cat-search > .field-hint:empty { display: none; }
+.cat-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: min(46vh, 380px); overflow-y: auto; }
+.cat-hit { display: grid; gap: 2px; width: 100%; padding: 10px 12px; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-m); color: var(--text); font: inherit; cursor: pointer; }
+.cat-hit:hover { border-color: var(--line-strong); background: var(--surface-2); }
+.cat-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cat-hit-name { font-weight: 600; font-size: 14px; }
+.cat-hit-sub { color: var(--text-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-hit-url { font: 12px/1.45 var(--mono); color: var(--text-3); background: none; padding: 0; overflow-wrap: anywhere; }
+.cat-hit-url mark, .url-vars mark { background: var(--key-soft); color: var(--key-text); border-radius: 3px; padding: 0 2px; }
+.pick-note { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 14px; }
+.pick-note .field-hint { margin: 0; }
+.var-chip { font: 12px/1.4 var(--mono); padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); color: var(--key-text); cursor: pointer; }
+.var-chip:hover { border-color: var(--key); }
 .gw-mini { display: grid; gap: 8px; justify-items: start; }
 .gw-mini-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .seg button:disabled { cursor: default; opacity: .7; }

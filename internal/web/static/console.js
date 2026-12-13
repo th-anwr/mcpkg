@@ -620,7 +620,7 @@
   function setupSteps() {
     const d = S.d, a = d.access, inGw = a.connections.filter((c) => d.gw && d.gw.connections.includes(c.id));
     return [
-      { done: inGw.length > 0, title: 'Add an MCP server', text: 'A remote MCP server, by its HTTPS endpoint. It goes into this workspace’s gateway.', label: 'Add server', go: connectionDialog },
+      { done: inGw.length > 0, title: 'Add an MCP server', text: 'Pick one from the catalogue, or add a private server by its URL. It goes into this workspace’s gateway.', label: 'Add server', go: connectionDialog },
       { done: inGw.some((c) => c.status === 'ready'), title: 'Save its credential', text: 'A bearer token or header, or mark it as needing none. It is sealed and never shown again.', label: 'Open servers', href: link('connections') },
       { done: d.tokens.some((t) => !t.revoked) || d.apps.length > 0, title: 'Connect your client', text: 'Add the gateway URL to claude.ai, or create a token for Claude Code or Cursor. As an ' + d.ws.role + ', you can use every tool.', label: 'Connect', go: connectDialog },
       { done: d.ws.members.some((m) => m.kind === 'member' && !m.you) || (d.ws.invites || []).length > 0, title: 'Share with someone', text: 'Their email, the tools they may call, and an optional daily limit. They accept within 24 hours.', label: 'Share', go: () => shareDialog() },
@@ -955,7 +955,7 @@
     const add = canAdd ? btn('Add server', { ic: 'plus', onclick: connectionDialog }) : null;
     const head = pageHead('MCP servers', 'Servers in this workspace’s gateway. Owners and admins use them at once; you share their tools from People. A credential is sealed when you save it and is never shown again.', add ? [add] : []);
     if (!conns.length) {
-      return stack(head, card({ body: empty('plug', 'No servers yet', 'Add a remote MCP server by its HTTPS endpoint, for example https://mcp.deepwiki.com/mcp.', add ? btn('Add server', { ic: 'plus', onclick: connectionDialog }) : null) }));
+      return stack(head, card({ body: empty('plug', 'No servers yet', 'Pick a remote MCP server from the catalogue, or add a private one by its URL.', add ? btn('Add server', { ic: 'plus', onclick: connectionDialog }) : null) }));
     }
     const rows = conns.map((c) => [
       h('div', {}, h('span', { class: 'cell-main' }, c.name), h('span', { class: 'cell-sub mono' }, c.endpoint_url)),
@@ -968,25 +968,129 @@
     return stack(head, card({ body: dtable([{ label: 'Server' }, { label: 'Scope' }, { label: 'Status' }, { label: 'Added by' }, { label: '', cls: 'act' }], rows, 'MCP servers') }));
   }
 
+  // connectionDialog adds a remote MCP server. It opens on a search of the
+  // catalogue's servers that speak Streamable HTTP, the gateway's transport
+  // (/api/search?remote=streamable-http). Picking one fills in the name and
+  // endpoint, which stay editable; Custom URL is for servers the catalogue
+  // doesn't list, such as private ones. An endpoint with a {placeholder} in
+  // it can't be saved until the placeholder is replaced.
   function connectionDialog() {
     const d = S.d;
     const scopes = d.manager
       ? [['workspace', 'Workspace: in the workspace gateway, shared from People'], ['personal', 'Personal: only you, through a personal gateway']]
       : [['personal', 'Personal: only you, through a personal gateway']];
-    openDialog({
-      title: 'Add an MCP server', desc: 'A remote MCP server that speaks Streamable HTTP. You save its credential next.',
-      body: h('div', { class: 'form-grid' },
-        field('Name', input('name', { required: true, maxlength: '60', placeholder: 'e.g. deepwiki' })),
-        field('HTTPS endpoint', input('endpoint_url', { type: 'url', required: true, placeholder: 'https://mcp.example.com/mcp', inputmode: 'url', spellcheck: 'false' }), { hint: 'The server’s MCP URL. It must be reachable over public HTTPS.' }),
-        d.manager && !advanced() ? h('input', { type: 'hidden', name: 'scope', value: 'workspace' }) : field('Scope', select('scope', scopes, { value: d.manager ? 'workspace' : 'personal' }))),
+    const VAR = /\{[^{}]*\}/g;
+    const name = input('name', { required: true, maxlength: '60', placeholder: 'e.g. deepwiki' });
+    const url = input('endpoint_url', { type: 'url', required: true, placeholder: 'https://mcp.example.com/mcp', inputmode: 'url', spellcheck: 'false' });
+    const vars = h('div', { class: 'alert warn url-vars', hidden: true });
+    const source = h('p', { class: 'field-hint' });
+    const toSearch = h('button', { type: 'button', class: 'link' }, 'Back to search');
+    const fields = h('div', { class: 'form-grid', hidden: true },
+      h('div', { class: 'pick-note' }, source, toSearch),
+      field('Name', name),
+      field('HTTPS endpoint', url, { hint: 'The server’s MCP URL. It must be reachable over public HTTPS.' }),
+      vars,
+      d.manager && !advanced() ? h('input', { type: 'hidden', name: 'scope', value: 'workspace' }) : field('Scope', select('scope', scopes, { value: d.manager ? 'workspace' : 'personal' })));
+    const q = h('input', { type: 'search', class: 'input', placeholder: 'Search the catalogue, e.g. github, notion, maps', 'aria-label': 'Search the catalogue', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search' });
+    const status = h('p', { class: 'field-hint', role: 'status' });
+    const results = h('ul', { class: 'cat-results', 'aria-label': 'Catalogue servers' });
+    const custom = h('button', { type: 'button', class: 'link' }, 'Custom URL');
+    const search = h('div', { class: 'cat-search' }, q, status, results,
+      h('p', { class: 'field-hint' }, 'Not in the catalogue, or a private server? Add a ', custom, '.'));
+    // urlParts marks each {placeholder} in a URL.
+    const urlParts = (s) => String(s).split(/(\{[^{}]*\})/).filter(Boolean).map((part) => (/^\{[^{}]*\}$/.test(part) ? h('mark', {}, part) : part));
+    const selectVar = (v) => {
+      const i = url.value.indexOf(v);
+      if (i < 0) return;
+      url.focus();
+      url.setSelectionRange(i, i + v.length);
+    };
+    const checkVars = () => {
+      const found = url.value.match(VAR) || [];
+      url.setCustomValidity(found.length ? 'Replace ' + found.join(' and ') + ' with your own value.' : '');
+      vars.hidden = !found.length;
+      if (!found.length) return;
+      vars.replaceChildren(icon('alert'), h('p', {}, 'Replace ',
+        found.map((v, i) => [i ? ' and ' : '', h('button', { type: 'button', class: 'var-chip', title: 'Select it in the URL', onclick: () => selectVar(v) }, v)]),
+        ' with your own value. The server’s page in the catalogue says what goes there.'));
+    };
+    let submit = null;
+    const showFields = (on) => {
+      search.hidden = on;
+      fields.hidden = !on;
+      if (submit) submit.disabled = !on;
+    };
+    const pick = (r, remote) => {
+      name.value = (r.title || String(r.name || '').split('/').pop() || '').slice(0, 60);
+      url.value = remote.url;
+      const heads = (remote.headers || []).map((x) => x.name).filter(Boolean);
+      source.replaceChildren('From the catalogue: ', h('a', { href: r.pageUrl, target: '_blank', rel: 'noopener' }, r.title || r.name), '. ',
+        heads.length ? 'It expects ' + heads.join(', ') + ': set that as its credential next. ' : '', 'You can change both fields.');
+      showFields(true);
+      checkVars();
+      const first = url.value.match(VAR);
+      if (first) selectVar(first[0]); else name.focus();
+    };
+    let ask = 0, timer = 0;
+    async function find() {
+      const term = q.value.trim(), mine = ++ask;
+      status.textContent = 'Searching…';
+      let res, data = null;
+      try {
+        res = await fetch('/api/search?remote=streamable-http&limit=8&' + (term ? 'q=' + encodeURIComponent(term) : 'sort=score'), { headers: { Accept: 'application/json' } });
+        if (res.ok) data = await res.json();
+      } catch (e) { /* shown below */ }
+      if (mine !== ask) return;
+      if (!data) {
+        results.replaceChildren();
+        status.textContent = res && res.status === 429 ? 'Too many searches from your address. Wait a minute, or add a custom URL.' : 'The catalogue search didn’t answer. Try again, or add a custom URL.';
+        return;
+      }
+      const hits = [];
+      for (const r of data.results || []) {
+        const remote = (r.remotes || []).find((x) => x.type === 'streamable-http' && x.url);
+        if (remote) hits.push([r, remote]);
+      }
+      status.textContent = hits.length ? (term ? '' : 'Highest-scoring servers you can add by URL:') : 'No listed server that speaks Streamable HTTP matches. Try other words, or add a custom URL.';
+      results.replaceChildren(...hits.map(([r, remote]) => h('li', {},
+        h('button', { type: 'button', class: 'cat-hit', onclick: () => pick(r, remote) },
+          h('span', { class: 'cat-hit-name' }, r.title || r.name),
+          r.summary ? h('span', { class: 'cat-hit-sub' }, r.summary) : null,
+          h('code', { class: 'cat-hit-url' }, urlParts(remote.url))))));
+    }
+    q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(find, 250); });
+    q.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      clearTimeout(timer);
+      find();
+    });
+    url.addEventListener('input', checkVars);
+    custom.addEventListener('click', () => {
+      name.value = '';
+      url.value = '';
+      source.replaceChildren('A server the catalogue doesn’t list, such as a private one.');
+      showFields(true);
+      checkVars();
+      name.focus();
+    });
+    toSearch.addEventListener('click', () => { showFields(false); q.focus(); });
+    const ui = openDialog({
+      title: 'Add an MCP server', desc: 'Pick one from the catalogue, or add any server by its URL. It must speak Streamable HTTP. You save its credential next.', wide: true,
+      body: h('div', {}, search, fields),
       submit: 'Add server',
       onSubmit: async (v) => {
+        const left = v.endpoint_url.match(VAR);
+        if (left) throw new Error('Replace ' + left[0] + ' in the endpoint with your own value.');
         const c = await api('POST', d.base + '/connections', { name: v.name.trim(), endpoint_url: v.endpoint_url.trim(), scope: v.scope });
         await refresh(v.scope === 'workspace' ? c.name + ' was added to the gateway.' : 'Server added.');
         const conn = S.d.conns[c.id];
         if (conn) setTimeout(() => credentialDialog(conn, true), 0);
       },
     });
+    submit = ui.form.querySelector('.modal-foot button[type=submit]');
+    showFields(false);
+    find();
   }
 
   // credentialDialog sets how the gateway signs in to a server: OAuth

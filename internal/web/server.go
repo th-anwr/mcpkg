@@ -615,8 +615,14 @@ func searchParams(r *http.Request) store.SearchParams {
 	if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 && l <= 100 {
 		limit = l
 	}
+	// remote keeps servers reachable at a URL over that transport; the
+	// dashboard's add-server search asks for streamable-http.
+	remote := q.Get("remote")
+	if remote != "streamable-http" && remote != "sse" {
+		remote = ""
+	}
 	return store.SearchParams{Query: strings.TrimSpace(q.Get("q")), Category: q.Get("category"), MinGrade: q.Get("grade"),
-		SmokeStatus: q.Get("status"), Sort: q.Get("sort"), Limit: limit, Offset: (page - 1) * limit}
+		SmokeStatus: q.Get("status"), Remote: remote, Sort: q.Get("sort"), Limit: limit, Offset: (page - 1) * limit}
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
