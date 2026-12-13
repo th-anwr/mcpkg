@@ -15,6 +15,10 @@ CORE_TYPE="${CORE_TYPE:-t4g.small}"       # ARM, 2 GB: Postgres + web + schedule
 WORKER_TYPE="${WORKER_TYPE:-c7a.xlarge}"  # x86, 4 vCPU / 8 GB: sandboxed smoke tests
 REPO_URL="${REPO_URL:-}"
 
+# Stop now if the AWS sign-in has expired: the checks below would read failed
+# calls as "nothing there yet".
+require_aws_session
+
 case "$ROLE" in
   core)
     ARCH=arm64; TYPE=$CORE_TYPE; DISK=30; MARKET=()

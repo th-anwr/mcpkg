@@ -24,41 +24,75 @@ aws_() { MSYS_NO_PATHCONV=1 aws --region "$REGION" "$@"; }
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
+# require_aws_session stops the script when the AWS CLI has no live sign-in
+# (an `aws login` session lasts 12 hours). Without it, the helpers below read
+# a failed AWS call as "not created yet": a push once logged "created security
+# group" with an empty id, and ensure_key would have emptied the private key
+# file. The account is never printed.
+require_aws_session() {
+  aws_ sts get-caller-identity --query Arn --output text >/dev/null 2>&1 \
+    || die "the AWS CLI has no live sign-in (expired or missing): run 'aws login', then run this again"
+}
+
 # ensure_key creates the EC2 key pair (and the local private key file) once.
+# It never writes over an existing key file, which may be the only key the
+# boxes accept.
 ensure_key() {
-  if aws_ ec2 describe-key-pairs --key-names "$KEY_NAME" >/dev/null 2>&1; then
+  local err key
+  require_aws_session
+  if err=$(aws_ ec2 describe-key-pairs --key-names "$KEY_NAME" 2>&1 >/dev/null); then
     [ -f "$KEY_FILE" ] || die "key pair '$KEY_NAME' exists in AWS but $KEY_FILE is missing here. Use KEY_NAME=<other> or delete the old pair."
     return
   fi
+  [[ "$err" == *InvalidKeyPair.NotFound* ]] || die "could not look up key pair $KEY_NAME: $err"
+  [ ! -e "$KEY_FILE" ] || die "AWS has no key pair '$KEY_NAME' but $KEY_FILE exists. Refusing to overwrite it: use KEY_NAME=<other>, or move the file away."
   mkdir -p "$(dirname "$KEY_FILE")"
   log "creating key pair $KEY_NAME -> $KEY_FILE"
+  key=$(aws_ ec2 create-key-pair --key-name "$KEY_NAME" --key-type ed25519 --query KeyMaterial --output text) \
+    || die "could not create key pair $KEY_NAME"
+  [ -n "$key" ] || die "AWS returned an empty key for $KEY_NAME"
   # tr: the Windows AWS CLI prints CRLF line endings, which ssh rejects as "invalid format".
-  aws_ ec2 create-key-pair --key-name "$KEY_NAME" --key-type ed25519 --query KeyMaterial --output text | tr -d '\r' > "$KEY_FILE"
+  (umask 077 && printf '%s\n' "$key" | tr -d '\r' > "$KEY_FILE")
   chmod 600 "$KEY_FILE"
 }
 
 # ensure_sg prints the security group id, creating it on first use:
 # HTTP(S) open to the world, Postgres only between mcpkg instances, SSH added per caller IP.
+# Callers run it in $(...), where die ends only that subshell, so they assign
+# it on its own line under set -e (SG_ID=$(ensure_sg)) to stop on a failure.
 ensure_sg() {
   local id
-  id=$(aws_ ec2 describe-security-groups --filters "Name=group-name,Values=$SG_NAME" --query 'SecurityGroups[0].GroupId' --output text 2>/dev/null || true)
+  require_aws_session
+  id=$(aws_ ec2 describe-security-groups --filters "Name=group-name,Values=$SG_NAME" --query 'SecurityGroups[0].GroupId' --output text) \
+    || die "could not look up security group $SG_NAME (the AWS error is above)"
+  id=$(printf '%s' "$id" | tr -d '[:space:]')
   if [ -z "$id" ] || [ "$id" = "None" ]; then
-    id=$(aws_ ec2 create-security-group --group-name "$SG_NAME" --description "mcpkg" --query GroupId --output text)
-    aws_ ec2 authorize-security-group-ingress --group-id "$id" --protocol tcp --port 80 --cidr 0.0.0.0/0 >/dev/null
-    aws_ ec2 authorize-security-group-ingress --group-id "$id" --protocol tcp --port 443 --cidr 0.0.0.0/0 >/dev/null
-    aws_ ec2 authorize-security-group-ingress --group-id "$id" --protocol tcp --port 5432 --source-group "$id" >/dev/null
+    id=$(aws_ ec2 create-security-group --group-name "$SG_NAME" --description "mcpkg" --query GroupId --output text) \
+      || die "could not create security group $SG_NAME"
+    id=$(printf '%s' "$id" | tr -d '[:space:]')
+    [[ "$id" == sg-* ]] || die "AWS returned no id for the new security group $SG_NAME"
+    aws_ ec2 authorize-security-group-ingress --group-id "$id" --protocol tcp --port 80 --cidr 0.0.0.0/0 >/dev/null \
+      || die "could not open port 80 on $id"
+    aws_ ec2 authorize-security-group-ingress --group-id "$id" --protocol tcp --port 443 --cidr 0.0.0.0/0 >/dev/null \
+      || die "could not open port 443 on $id"
+    aws_ ec2 authorize-security-group-ingress --group-id "$id" --protocol tcp --port 5432 --source-group "$id" >/dev/null \
+      || die "could not allow Postgres between mcpkg boxes on $id"
     log "created security group $id"
   fi
   echo "$id"
 }
 
 # allow_ssh_from_me opens port 22 for this shell's current public IP (CloudShell's IP can change).
+# A rule that already exists is fine; any other AWS error stops the script.
 allow_ssh_from_me() {
-  local sg="$1" ip
+  local sg="$1" ip err
+  [ -n "$sg" ] || die "no security group id to allow SSH on"
   ip=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
   [ -n "$ip" ] || die "could not detect your public IP"
-  if aws_ ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 22 --cidr "$ip/32" >/dev/null 2>&1; then
+  if err=$(aws_ ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 22 --cidr "$ip/32" 2>&1 >/dev/null); then
     log "SSH allowed from $ip"
+  elif [[ "$err" != *InvalidPermission.Duplicate* ]]; then
+    die "could not allow SSH from $ip on $sg: $err"
   fi
 }
 

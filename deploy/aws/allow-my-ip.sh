@@ -3,4 +3,6 @@
 set -euo pipefail
 # shellcheck source=deploy/aws/lib.sh
 . "$(dirname "$0")/lib.sh"
-allow_ssh_from_me "$(ensure_sg)"
+# A plain assignment, so set -e stops here when ensure_sg fails.
+SG_ID=$(ensure_sg)
+allow_ssh_from_me "$SG_ID"
