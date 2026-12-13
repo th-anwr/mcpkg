@@ -359,7 +359,7 @@ func New(cfg config.Config, st *store.Store, res *submit.Resolver, log *slog.Log
 			s.OAuth = mcpauth.New(st.DB, s.Auth, cfg.SiteURL, log, s.renderConsent)
 		}
 	}
-	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "account", "privacy", "console", "invite", "oauth"} {
+	for _, page := range []string{"home", "search", "tool", "submit", "review", "error", "agents", "signin", "privacy", "console", "invite", "oauth"} {
 		t, err := template.New("layout.html").Funcs(funcs()).ParseFS(templateFS, "templates/layout.html", "templates/partials.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("template %s: %w", page, err)
@@ -524,8 +524,8 @@ type pageData struct {
 	SignIn      bool // sign-in is configured (ADR-0003)
 	Providers   []*authn.Provider
 	Next        string
-	Account     *authn.Account
-	Contact     string // privacy contact address, when configured
+	Account     *authn.Account // who is signed in, for the account menu; nil when nobody is
+	Contact     string         // privacy contact address, when configured
 	OAuth       *mcpauth.Consent
 
 	Tool       *model.Tool
@@ -553,7 +553,8 @@ type pageData struct {
 	Reviews []store.ReviewItem
 	Status  int
 
-	// Catalogue lists the signed-in account's catalogue connections (N3).
+	// Catalogue lists the signed-in account's catalogue connections (N3),
+	// for the dashboard's account settings page.
 	Catalogue []mcpauth.CatalogueConnection
 }
 
@@ -561,11 +562,19 @@ func (s *Server) base(title, desc string) pageData {
 	return pageData{Site: s.Cfg.SiteName, SiteURL: s.Cfg.SiteURL, Title: title, Description: desc, SignIn: s.Auth != nil}
 }
 
-func (s *Server) render(w http.ResponseWriter, page string, d pageData) {
+// render writes a page. With sign-in on, it looks up who is signed in, for
+// the account menu in the top bar; a nil request skips that. A page that
+// names the account is marked private, so no shared cache keeps it.
+func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, d pageData) {
 	t, ok := s.pages[page]
 	if !ok {
 		http.Error(w, "unknown page", 500)
 		return
+	}
+	if d.Account == nil && r != nil && s.Auth != nil {
+		if a, signedIn := s.Auth.Current(r); signedIn {
+			d.Account = &a
+		}
 	}
 	var buf strings.Builder
 	if err := t.ExecuteTemplate(&buf, "layout.html", d); err != nil {
@@ -574,23 +583,26 @@ func (s *Server) render(w http.ResponseWriter, page string, d pageData) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if d.Account != nil && w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private")
+	}
 	if d.Status != 0 {
 		w.WriteHeader(d.Status)
 	}
 	_, _ = w.Write([]byte(buf.String()))
 }
 
-func (s *Server) notFound(w http.ResponseWriter, msg string) {
+func (s *Server) notFound(w http.ResponseWriter, r *http.Request, msg string) {
 	d := s.base("Not found", msg)
 	d.Error, d.Status = msg, http.StatusNotFound
-	s.render(w, "error", d)
+	s.render(w, r, "error", d)
 }
 
 func (s *Server) serverError(w http.ResponseWriter, err error) {
 	s.Log.Error("request failed", "err", err)
 	d := s.base("Something went wrong", "")
 	d.Error, d.Status = "Something went wrong on our side. Please try again.", http.StatusInternalServerError
-	s.render(w, "error", d)
+	s.render(w, nil, "error", d) // no session lookup: the database may be what failed
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
@@ -602,7 +614,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Stats, d.StatsAt, d.Top, d.Recent, d.Categories = snap.stats, snap.at, snap.top, snap.recent, snap.categories
 	d.Nav = "home"
-	s.render(w, "home", d)
+	s.render(w, r, "home", d)
 }
 
 func searchParams(r *http.Request) store.SearchParams {
@@ -645,13 +657,13 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if p.Offset+len(res) < total {
 		d.NextPage = link(page + 1)
 	}
-	s.render(w, "search", d)
+	s.render(w, r, "search", d)
 }
 
 func (s *Server) loadTool(w http.ResponseWriter, r *http.Request) *model.Tool {
 	t, err := s.Store.GetToolBySlug(r.Context(), r.PathValue("slug"))
 	if errors.Is(err, store.ErrNotFound) {
-		s.notFound(w, "No tool with that name.")
+		s.notFound(w, r, "No tool with that name.")
 		return nil
 	}
 	if err != nil {
@@ -659,7 +671,7 @@ func (s *Server) loadTool(w http.ResponseWriter, r *http.Request) *model.Tool {
 		return nil
 	}
 	if t.Visibility != "listed" {
-		s.notFound(w, "This tool is hidden: it failed a security check or was removed by its publisher.")
+		s.notFound(w, r, "This tool is hidden: it failed a security check or was removed by its publisher.")
 		return nil
 	}
 	return t
@@ -689,7 +701,7 @@ func (s *Server) tool(w http.ResponseWriter, r *http.Request) {
 	}
 	// Loaded on every tab: the nav shows the Benchmarks tab only when rows exist.
 	d.Benchmarks, _ = s.Store.BenchmarksForTool(r.Context(), t.ID)
-	s.render(w, "tool", d)
+	s.render(w, r, "tool", d)
 }
 
 func (s *Server) installMD(w http.ResponseWriter, r *http.Request) {
@@ -818,13 +830,13 @@ func (s *Server) llms(w http.ResponseWriter, r *http.Request) {
 func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 	d := s.base("For AI agents", "How agents find, verify and install MCP servers from "+s.Cfg.SiteName+".")
 	d.Nav = "agents"
-	s.render(w, "agents", d)
+	s.render(w, r, "agents", d)
 }
 
 func (s *Server) submitForm(w http.ResponseWriter, r *http.Request) {
 	d := s.base("Add your MCP server", "Register a GitHub repo, npm/PyPI package or remote endpoint.")
 	d.Nav = "submit"
-	s.render(w, "submit", d)
+	s.render(w, r, "submit", d)
 }
 
 // clientKey identifies a submitter for rate limiting. Behind Caddy the last
@@ -848,7 +860,7 @@ func (s *Server) submitPost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	if err := r.ParseForm(); err != nil {
 		d.Error = "Could not read the form."
-		s.render(w, "submit", d)
+		s.render(w, r, "submit", d)
 		return
 	}
 	link := strings.TrimSpace(r.PostFormValue("url"))
@@ -856,7 +868,7 @@ func (s *Server) submitPost(w http.ResponseWriter, r *http.Request) {
 	key := clientKey(r)
 	if n, err := s.Store.RecentSubmissions(r.Context(), key); err == nil && n >= submitPerClientHour {
 		d.Error, d.Status = "Too many submissions from your network in the last hour. Please try again later.", http.StatusTooManyRequests
-		s.render(w, "submit", d)
+		s.render(w, r, "submit", d)
 		return
 	}
 	if n, err := s.Store.SubmissionsLastHour(r.Context()); err == nil && n >= submitGlobalHour {
@@ -864,17 +876,17 @@ func (s *Server) submitPost(w http.ResponseWriter, r *http.Request) {
 			s.Log.Warn("global submission cap reached", "last_hour", n)
 		}
 		d.Error, d.Status = "We are receiving a lot of submissions right now. Please try again in an hour.", http.StatusTooManyRequests
-		s.render(w, "submit", d)
+		s.render(w, r, "submit", d)
 		return
 	}
 	if len(link) > 500 {
 		d.Error = "That link is too long."
-		s.render(w, "submit", d)
+		s.render(w, r, "submit", d)
 		return
 	}
 	if s.Resolver == nil || link == "" {
 		d.Error = "Paste a link first."
-		s.render(w, "submit", d)
+		s.render(w, r, "submit", d)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -883,7 +895,7 @@ func (s *Server) submitPost(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		_ = s.Store.RecordSubmission(r.Context(), link, key, 0, "rejected", err.Error())
 		d.Error = err.Error()
-		s.render(w, "submit", d)
+		s.render(w, r, "submit", d)
 		return
 	}
 	_ = s.Store.RecordSubmission(r.Context(), link, key, res.ToolID, "accepted", "")
@@ -894,7 +906,7 @@ func (s *Server) submitPost(w http.ResponseWriter, r *http.Request) {
 		d.Message = "Thanks! Your server is queued for checks."
 	}
 	d.Form = ""
-	s.render(w, "submit", d)
+	s.render(w, r, "submit", d)
 }
 
 // sameOrigin reports whether a POST comes from this site: the Origin header
@@ -946,7 +958,7 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, err)
 		return
 	}
-	s.render(w, "review", d)
+	s.render(w, r, "review", d)
 }
 
 func (s *Server) reviewPost(w http.ResponseWriter, r *http.Request) {

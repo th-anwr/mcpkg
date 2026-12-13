@@ -1,4 +1,5 @@
-// Progressive enhancement only: tabs, copy buttons and README table widths.
+// Progressive enhancement only: tabs, copy buttons, README table widths and
+// the account menu.
 // Pages work without JS.
 (function () {
   var root = document.documentElement;
@@ -49,4 +50,19 @@
       }
     });
   });
+
+  // The account menu in the top bar is a <details>, so it opens without JS.
+  // Close it on a click outside it, or on Escape.
+  var menu = document.querySelector("[data-account-menu]");
+  if (menu) {
+    document.addEventListener("click", function (e) {
+      if (menu.open && !menu.contains(e.target)) menu.open = false;
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && menu.open) {
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      }
+    });
+  }
 })();
