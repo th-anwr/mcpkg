@@ -178,8 +178,8 @@ func smokeLabel(s string) string {
 		return "Fails to start"
 	case "install_failed":
 		return "Install fails"
-	case "skipped":
-		return "Not smoke-tested"
+	case "skipped": // the sandbox can't start it, such as a source-only repo; the home page counts these as Can't run
+		return "Can't run"
 	}
 	return "Pending"
 }

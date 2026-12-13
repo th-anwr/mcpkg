@@ -13,5 +13,26 @@
     <noscript><div class="alert bad"><p>The dashboard needs JavaScript. The same actions are available from the JSON API under /api/v1/.</p></div></noscript>
   </main>
 </div>
+<template id="catalogue-connections">
+  {{with .Error}}<div class="alert bad" role="alert"><p>{{.}}</p></div>{{end}}
+  {{if .Catalogue}}
+  <ul class="account-connections">
+    {{range .Catalogue}}
+    <li>
+      <div>
+        <div class="cell-main">{{if .Client}}{{.Client}}{{else}}Unnamed client{{end}}</div>
+        <div class="cell-sub">Connected {{.Since.Format "2 Jan 2006"}}</div>
+      </div>
+      <form method="post" action="/account/catalogue/revoke">
+        <input type="hidden" name="family" value="{{.Family}}">
+        <button type="submit" class="btn secondary sm">Disconnect</button>
+      </form>
+    </li>
+    {{end}}
+  </ul>
+  {{else if not .Error}}
+  <p class="muted">No AI client is connected to the {{.Site}} catalogue.</p>
+  {{end}}
+</template>
 <script src="{{static "console.js"}}" defer></script>
 {{end}}
