@@ -52,11 +52,14 @@
   });
 
   // The account menu in the top bar is a <details>, so it opens without JS.
-  // Close it on a click outside it, or on Escape.
+  // Close it on a click outside it, on a link in it (on the dashboard,
+  // Account settings only changes the #hash, so the page stays), or on
+  // Escape.
   var menu = document.querySelector("[data-account-menu]");
   if (menu) {
     document.addEventListener("click", function (e) {
-      if (menu.open && !menu.contains(e.target)) menu.open = false;
+      if (!menu.open) return;
+      if (!menu.contains(e.target) || (e.target.closest && e.target.closest(".acct-pop a"))) menu.open = false;
     });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && menu.open) {
