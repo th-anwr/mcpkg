@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"math"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -77,8 +78,10 @@ func funcs() template.FuncMap {
 			}
 			return *p
 		},
-		"hasPrefix": strings.HasPrefix,
-		"trim":      strings.TrimSpace,
+		"hasPrefix":     strings.HasPrefix,
+		"gatewayReady":  gatewayReady,
+		"gatewayAddURL": gatewayAddURL,
+		"trim":          strings.TrimSpace,
 		"truncate": func(s string, n int) string {
 			if len(s) <= n {
 				return s
@@ -295,4 +298,22 @@ func prettyJSON(v any) string {
 		return ""
 	}
 	return string(b)
+}
+
+// gatewayReady says whether a server can be added to a gateway, which
+// speaks Streamable HTTP only: it needs a remote of that kind.
+func gatewayReady(remotes []model.Remote) bool {
+	for _, r := range remotes {
+		if r.Type == "streamable-http" && r.URL != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// gatewayAddURL is where a catalogue page's "Add to your gateway" leads:
+// sign-in (which passes straight on for someone signed in), then the
+// dashboard, which opens its Add server dialog filled in with the server.
+func gatewayAddURL(slug string) string {
+	return "/signin?next=" + url.QueryEscape("/console?add="+url.QueryEscape(slug))
 }

@@ -21,6 +21,24 @@
     });
   });
 
+  // The Connect menu on a server's page is a <details>, so it works without
+  // JS. Result rows link to the page as #connect-menu, which opens it; no
+  // element has that id, so the page still opens at the top. A click outside
+  // the menu, or Escape, closes it.
+  var connect = document.querySelector("details.connect-menu");
+  if (connect) {
+    if (location.hash === "#connect-menu") connect.open = true;
+    document.addEventListener("click", function (e) {
+      if (connect.open && !connect.contains(e.target)) connect.open = false;
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && connect.open) {
+        connect.open = false;
+        connect.querySelector("summary").focus();
+      }
+    });
+  }
+
   // README tables: cells holding a sentence keep a readable width, so a wide
   // table scrolls inside its box instead of squeezing that column.
   document.querySelectorAll(".markdown .table-wrap td").forEach(function (td) {

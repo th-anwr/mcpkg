@@ -5,6 +5,7 @@
   <div class="row-score">
     <span class="score">{{if .Grade}}{{deref .ScoreTotal}} <i>{{.Grade}}</i>{{else}}<i>&ndash;</i>{{end}}</span>
     <span class="st {{smokeClass .SmokeStatus}}">{{smokeLabel .SmokeStatus}}</span>
+    <a class="row-connect" href="/tool/{{.Slug}}#connect-menu" aria-label="Connect {{.DisplayName}}">Connect</a>
   </div>
   <p class="row-desc">{{with .Summary}}{{truncate . 160}}{{else}}{{truncate .Description 160}}{{end}}</p>
   <div class="row-meta">

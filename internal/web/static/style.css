@@ -432,6 +432,23 @@ a.row-name:hover { color: var(--accent); }
 .row-meta > span + span::before, .head-meta > span + span::before { content: "\00b7"; margin: 0 7px; color: var(--text-3); }
 .row-score { grid-column: 2; grid-row: 1 / span 3; display: grid; justify-items: end; align-content: start; gap: 4px; font-size: 13px; white-space: nowrap; }
 .score { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+/* Connect: a menu on a server's page (Run locally, Add to your gateway), and
+   a small link to it on result rows. */
+.connect-menu { position: relative; display: inline-block; margin-top: 16px; }
+.connect-menu > summary { list-style: none; }
+.connect-menu > summary::-webkit-details-marker { display: none; }
+.connect-menu > summary::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.connect-menu[open] > summary::after { transform: translateY(1px) rotate(225deg); }
+.connect-pop { position: absolute; left: 0; top: calc(100% + 6px); z-index: 30; display: grid; gap: 2px; width: min(400px, calc(100vw - 32px)); padding: 6px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-m); box-shadow: var(--shadow-lg); }
+.connect-opt { display: grid; gap: 3px; padding: 10px 12px; border-radius: var(--radius-s); color: var(--text); }
+a.connect-opt:hover { background: var(--surface-2); text-decoration: none; }
+a.connect-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.connect-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.connect-title b { font-size: 14.5px; font-weight: 600; }
+.connect-desc { color: var(--text-2); font-size: 13px; line-height: 1.45; }
+.connect-opt.off b, .connect-opt.off .connect-desc { color: var(--text-3); }
+.row-connect { padding: 1px 10px; border: 1px solid var(--line-strong); border-radius: 999px; color: var(--text-2); font-size: 12.5px; }
+.row-connect:hover { border-color: var(--control); color: var(--text); text-decoration: none; }
 .score i { font-style: normal; font-weight: 400; color: var(--text-3); }
 
 /* Search: the query box on top, filters in one quiet line, then rows. */

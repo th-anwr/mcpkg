@@ -471,6 +471,8 @@
       if (h1) { h1.tabIndex = -1; h1.focus(); }
     }
     lastKey = key;
+    settled = true;
+    continueAdd(); // a server picked on its catalogue page may be waiting for this workspace
   }
 
   function showLoading() {
@@ -566,6 +568,8 @@
       : card({ body: empty('workspace', 'Create your first workspace', 'A workspace holds your connections, gateways, members and rules. Free for 30 days for up to 10 members; after that, US$5 a month for every 10 members.', btn('New workspace', { ic: 'plus', onclick: newWorkspaceDialog })) });
     main().replaceChildren(h('div', { class: 'app-inner' }, inviteBanner(), stack(
       pageHead('Workspaces', 'Signed in as ' + (S.me.account.name || S.me.account.email) + ' with ' + providerName(S.me.account.provider) + '.', list.length ? [create] : []), body)));
+    settled = true;
+    continueAdd();
   }
 
   function newWorkspaceDialog() {
@@ -973,8 +977,11 @@
   // (/api/search?remote=streamable-http). Picking one fills in the name and
   // endpoint, which stay editable; Custom URL is for servers the catalogue
   // doesn't list, such as private ones. An endpoint with a {placeholder} in
-  // it can't be saved until the placeholder is replaced.
-  function connectionDialog() {
+  // it can't be saved until the placeholder is replaced. from, when given, is
+  // a catalogue server picked on its own page ({ tool, remote }): the dialog
+  // opens filled in with it, and nothing is added until it's confirmed here.
+  function connectionDialog(from) {
+    const pre = from && from.tool && from.remote ? from : null; // not the click event of an Add server button
     const d = S.d;
     const scopes = d.manager
       ? [['workspace', 'Workspace: in the workspace gateway, shared from People'], ['personal', 'Personal: only you, through a personal gateway']]
@@ -990,7 +997,8 @@
       field('Name', name),
       field('HTTPS endpoint', url, { hint: 'The server’s MCP URL. It must be reachable over public HTTPS.' }),
       vars,
-      d.manager && !advanced() ? h('input', { type: 'hidden', name: 'scope', value: 'workspace' }) : field('Scope', select('scope', scopes, { value: d.manager ? 'workspace' : 'personal' })));
+      d.manager && !advanced() ? h('input', { type: 'hidden', name: 'scope', value: 'workspace' }) : field('Scope', select('scope', scopes, { value: d.manager ? 'workspace' : 'personal' })),
+      d.manager ? h('p', { class: 'field-hint' }, 'Owners and admins can use a workspace server once it’s added. Members get its tools only when you share them from People.') : null);
     const q = h('input', { type: 'search', class: 'input', placeholder: 'Search the catalogue, e.g. github, notion, maps', 'aria-label': 'Search the catalogue', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search' });
     const status = h('p', { class: 'field-hint', role: 'status' });
     const results = h('ul', { class: 'cat-results', 'aria-label': 'Catalogue servers' });
@@ -1084,7 +1092,11 @@
       checkVars();
       name.focus();
     });
-    toSearch.addEventListener('click', () => { showFields(false); q.focus(); });
+    toSearch.addEventListener('click', () => {
+      showFields(false);
+      if (!ask) find(); // opened filled in from a catalogue page: no search has run yet
+      q.focus();
+    });
     const ui = openDialog({
       title: 'Add an MCP server', desc: 'Pick one from the catalogue, or add any server by its URL. It must speak Streamable HTTP. You save its credential next.', wide: true,
       body: h('div', {}, search, fields),
@@ -1099,8 +1111,121 @@
       },
     });
     submit = ui.form.querySelector('.modal-foot button[type=submit]');
+    if (pre) {
+      pick(pre.tool, pre.remote);
+      return;
+    }
     showFields(false);
     find();
+  }
+
+  /* ---------- Adding a server from its catalogue page ---------- */
+
+  // A catalogue page's "Add to your gateway" goes through sign-in to
+  // /console?add=<slug>. pendingAdd holds that server until this page has
+  // loaded and the workspace is known; then the workspace's Servers page
+  // opens with the Add server dialog filled in. Nothing is added or shared
+  // until an owner or admin confirms it there.
+  let pendingAdd = null, settled = false;
+
+  async function addFromCatalogue() {
+    const q = new URLSearchParams(location.search);
+    const slug = q.get('add') || '';
+    q.delete('add');
+    const rest = q.toString();
+    history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash); // a reload doesn't ask again
+    let tool = null;
+    try {
+      const res = await fetch('/api/tools/' + encodeURIComponent(slug), { headers: { Accept: 'application/json' } });
+      if (res.ok) tool = await res.json();
+    } catch (e) { /* reported below */ }
+    const remote = tool && (tool.remotes || []).find((x) => x.type === 'streamable-http' && x.url);
+    if (!remote) {
+      toast(tool ? (tool.title || tool.name) + ' has no Streamable HTTP endpoint, so it can’t go through a gateway. Its catalogue page shows how to run it locally.'
+        : 'That catalogue server couldn’t be loaded. Try again from its page.', 'bad');
+      return;
+    }
+    pendingAdd = { tool, remote, ws: '', until: Date.now() + 10 * 60 * 1000 };
+    continueAdd();
+  }
+
+  // continueAdd moves a pending catalogue server along: it picks the
+  // workspace (asking when there's a choice), opens its Servers page, then
+  // the dialog. The workspace pages and lists call it once they're drawn.
+  function continueAdd() {
+    const p = pendingAdd;
+    if (!p || p.asking || !settled || !S.me) return;
+    if (Date.now() > p.until) {
+      pendingAdd = null;
+      return;
+    }
+    if (!p.ws) {
+      const managed = S.me.workspaces.filter((w) => w.role === 'owner' || w.role === 'admin');
+      const here = managed.find((w) => w.id === S.id);
+      if (here || managed.length === 1) p.ws = (here || managed[0]).id;
+      else {
+        p.asking = true;
+        if (managed.length) chooseWorkspaceDialog(p, managed); else noWorkspaceDialog(p);
+        return;
+      }
+    }
+    const target = '#' + encodeURIComponent(p.ws) + '/connections';
+    if (location.hash !== target) {
+      location.hash = target;
+      return;
+    }
+    if (!S.d || S.d.id !== p.ws) return; // still loading; render() calls back
+    pendingAdd = null;
+    setTimeout(() => connectionDialog(p), 0);
+  }
+
+  // onClosed runs fn when a dialog closes, whether by its buttons or Escape.
+  const onClosed = (ui, fn) => ui.form.parentElement.addEventListener('close', fn);
+
+  function chooseWorkspaceDialog(p, managed) {
+    const name = p.tool.title || p.tool.name;
+    let chosen = false;
+    const ui = openDialog({
+      title: 'Add ' + name + ' to which workspace?', desc: 'It goes into that workspace’s gateway. You check the details before it’s added.',
+      body: h('div', { class: 'form-grid' }, field('Workspace', select('ws', managed.map((w) => [w.id, w.name]), { value: managed[0].id }))),
+      submit: 'Continue',
+      onSubmit: async (v) => {
+        chosen = true;
+        p.ws = v.ws;
+        p.asking = false;
+        setTimeout(continueAdd, 0);
+      },
+    });
+    onClosed(ui, () => { if (!chosen) pendingAdd = null; });
+  }
+
+  // noWorkspaceDialog: only owners and admins add servers, so someone who
+  // manages no workspace is offered one of their own (or asks an admin).
+  // Creating it carries straight on to its Servers page and the dialog.
+  function noWorkspaceDialog(p) {
+    const name = p.tool.title || p.tool.name;
+    const member = S.me.workspaces.length > 0;
+    let created = false;
+    const ui = openDialog({
+      title: 'Add ' + name + ' to a gateway',
+      desc: member
+        ? 'Only owners and admins add servers to a workspace’s gateway. Ask one to add it, or create a workspace of your own.'
+        : 'A gateway belongs to a workspace. Create one to add ' + name + '.',
+      body: h('div', { class: 'form-grid' },
+        field('Workspace name', input('name', { required: true, maxlength: '60', placeholder: 'e.g. Acme Engineering' })),
+        h('p', { class: 'field-hint' }, 'New workspaces are free for 30 days for up to 10 members. After that, US$5 a month for every 10 members.')),
+      submit: 'Create workspace',
+      onSubmit: async (v) => {
+        const w = await api('POST', '/workspaces', { name: v.name.trim() });
+        S.me = await api('GET', '/me');
+        created = true;
+        p.ws = w.id;
+        p.asking = false;
+        toast('Workspace created.');
+        continueAdd();
+      },
+    });
+    onClosed(ui, () => { if (!created) pendingAdd = null; });
   }
 
   // credentialDialog sets how the gateway signs in to a server: OAuth
@@ -1699,6 +1824,8 @@
       parts.push(card({ body: empty('inbox', 'Nothing shared with you yet', 'When someone shares their gateway with you, the invitation shows up here for 24 hours.') }));
     }
     main().replaceChildren(h('div', { class: 'app-inner' }, stack(parts)));
+    settled = true;
+    continueAdd();
   }
 
   function sharedChips(tools) {
@@ -1837,4 +1964,7 @@
     window.addEventListener('hashchange', route);
     route();
   }
+
+  // "Add to your gateway" on a catalogue page leads here as /console?add=<slug>.
+  if (app.dataset.page !== 'invite' && new URLSearchParams(location.search).has('add')) addFromCatalogue();
 })();

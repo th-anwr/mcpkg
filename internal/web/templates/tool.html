@@ -17,6 +17,26 @@
       <a class="st {{smokeClass $t.SmokeStatus}}" href="?tab=health">{{smokeLabel $t.SmokeStatus}}{{if $t.Smoke}}{{if eq $t.Smoke.Status "works"}}{{with $t.Smoke.Tools}} &middot; {{len .}} tool{{if ne (len .) 1}}s{{end}}{{end}}{{end}}{{end}}</a>
       <span class="faint">{{if $t.VerifiedAt}}Checked {{ago $t.VerifiedAt}}{{if stale $t.VerifiedAt}} <span class="tag warn-tag" title="Not re-checked recently; results may be out of date">stale</span>{{end}}{{else}}Checks in progress{{end}}</span>
     </div>
+    <details class="connect-menu">
+      <summary class="btn">Connect</summary>
+      <div class="connect-pop">
+        <a class="connect-opt" href="?tab=install">
+          <span class="connect-title"><b>Run locally</b><span class="tag">Free</span></span>
+          <span class="connect-desc">Copy the config for Claude Desktop, Cursor, VS Code and more.</span>
+        </a>
+        {{- if $.SignIn}}{{if gatewayReady $t.Remotes}}
+        <a class="connect-opt" href="{{gatewayAddURL $t.Slug}}">
+          <span class="connect-title"><b>Add to your gateway</b><span class="tag">30-day free trial</span></span>
+          <span class="connect-desc">One URL for your team, with the credential sealed. You confirm it in your dashboard, and nothing is shared until you choose.</span>
+        </a>
+        {{- else}}
+        <div class="connect-opt off">
+          <span class="connect-title"><b>Add to your gateway</b></span>
+          <span class="connect-desc">Not for this server: the gateway reaches servers at a Streamable HTTP URL, and this one has none.</span>
+        </div>
+        {{- end}}{{end}}
+      </div>
+    </details>
   </header>
 
   <nav class="tabs" aria-label="Sections">
