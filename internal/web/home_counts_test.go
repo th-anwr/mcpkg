@@ -27,7 +27,7 @@ func TestHomeSplitsNotRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := buf.String()
-	for _, want := range []string{"Can't run</span><b>412</b>", "Waiting</span><b>88</b>", `class="skip"`, "95 not fully checked yet"} {
+	for _, want := range []string{"Can't run</span><b>412</b>", "Waiting</span><b>88</b>", `class="cant"`, "95 not fully checked yet"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("home page is missing %q", want)
 		}

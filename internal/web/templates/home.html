@@ -18,14 +18,14 @@
       {{- if $s.Works}}<i class="ok" style="width: calc(100% * {{$s.Works}} / {{$s.Listed}})"></i>{{end -}}
       {{- if $s.NeedsKey}}<i class="key" style="width: calc(100% * {{$s.NeedsKey}} / {{$s.Listed}})"></i>{{end -}}
       {{- if $s.Broken}}<i class="bad" style="width: calc(100% * {{$s.Broken}} / {{$s.Listed}})"></i>{{end -}}
-      {{- if $s.CantRun}}<i class="skip" style="width: calc(100% * {{$s.CantRun}} / {{$s.Listed}})"></i>{{end -}}
+      {{- if $s.CantRun}}<i class="cant" style="width: calc(100% * {{$s.CantRun}} / {{$s.Listed}})"></i>{{end -}}
       <i class="rest"></i>
     </div>
     <ul class="tally-legend">
       <li><span class="st ok">Passed discovery</span><b>{{num $s.Works}}</b><small>started in the sandbox and listed its tools</small></li>
       <li><span class="st key">Need a key</span><b>{{num $s.NeedsKey}}</b><small>an API key or a sign-in is required</small></li>
       <li><span class="st bad">Fail to start</span><b>{{num $s.Broken}}</b><small>the install failed or the server crashed</small></li>
-      <li><span class="st skip">Can't run</span><b>{{num $s.CantRun}}</b><small>source-only repos and other formats the sandbox can't start</small></li>
+      <li><span class="st cant">Can't run</span><b>{{num $s.CantRun}}</b><small>source-only repos and other formats the sandbox can't start</small></li>
       <li><span class="st rest">Waiting</span><b>{{num $s.Waiting}}</b><small>queued for a sandbox start</small></li>
     </ul>
     <p class="tally-foot"><span>{{num $s.Listed}} listed &middot; {{num $s.Verified}} fully checked &middot; {{num $s.Pending}} not fully checked yet</span><span>Counts as of {{.StatsAt.UTC.Format "15:04"}} UTC</span></p>
