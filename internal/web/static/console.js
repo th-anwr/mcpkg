@@ -1262,9 +1262,10 @@
     const header = input('header_name', { placeholder: 'e.g. X-API-Key', maxlength: '100', spellcheck: 'false' });
     if (hint && hint.kind === 'header') header.value = hint.header;
     const headerField = field('Header name', header);
-    // The value's shape is worth showing when it's more than a {placeholder},
-    // such as "Token {key}": the whole value goes in the secret.
-    const shape = hint && hint.value && !/^\{[^{}]*\}$/.test(hint.value) ? ' as ' + hint.value : '';
+    // A template with more than a {placeholder}, such as "Token {key}", is
+    // shown: the whole value goes in the secret. A literal value (an example
+    // or a default) is never shown, and the secret is never filled in.
+    const shape = hint && /\{[^{}]*\}/.test(hint.value) && !/^\{[^{}]*\}$/.test(hint.value) ? ' as ' + hint.value : '';
     const fromCatalogue = hint ? h('p', { class: 'field-hint' }, 'Its catalogue entry lists ' + hint.header + shape + '.' + (hint.about ? ' ' + hint.about : '')) : null;
     const secret = input('value', { type: 'password', autocomplete: 'new-password', placeholder: 'Paste the token or key', spellcheck: 'false' });
     const secretField = field('Secret', secret, { hint: 'Sealed at once with a key only the gateway holds. Nobody can read it back, including you.' });

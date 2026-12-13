@@ -38,4 +38,13 @@ func TestDashboardHeaderHint(t *testing.T) {
 			t.Errorf("console.js lacks %q", want)
 		}
 	}
+	// The secret is the person's to paste. The catalogue may list an example
+	// or a default value; none of it is ever filled in.
+	line := regexp.MustCompile(`const secret = input\('value', \{[^\n]*`).FindString(js)
+	if line == "" || strings.Contains(line, "value:") {
+		t.Errorf("the credential step's secret input must start empty: %q", line)
+	}
+	if strings.Contains(js, "secret.value =") {
+		t.Error("console.js fills in the credential step's secret")
+	}
 }
